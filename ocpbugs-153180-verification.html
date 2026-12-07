@@ -29,12 +29,12 @@
 
 <h1>OCPBUGS-153180 — Live Cluster Verification</h1>
 <p class="sub">Reset the serving-cert failure counter when the <code class="inline">serving-cert-secret-name</code> annotation changes · service-ca-operator</p>
-<p><span class="badge">RESULT: FIX VERIFIED — PASS (11/11 checks, cluster healthy)</span></p>
+<p><span class="badge">RESULT: FIX VERIFIED — PASS (13/13 checks, incl. upgrade self-heal, cluster healthy)</span></p>
 
 <dl class="meta">
   <dt>Jira</dt><dd><a href="https://redhat.atlassian.net/browse/OCPBUGS-153180">OCPBUGS-153180</a> (follow-up to <a href="https://redhat.atlassian.net/browse/OCPBUGS-61981">OCPBUGS-61981</a>)</dd>
   <dt>Pull Request</dt><dd><a href="https://github.com/openshift/service-ca-operator/pull/392">openshift/service-ca-operator#392</a></dd>
-  <dt>Date</dt><dd>2026-12-07 (UTC capture 19:45:47Z → 19:52:18Z)</dd>
+  <dt>Date</dt><dd>2026-12-07 (UTC capture 19:45:47Z → 19:52:18Z; upgrade self-heal 20:10:24Z → 20:11:23Z)</dd>
   <dt>Verified by</dt><dd>Vishvranjan Mishra &lt;vismishr@redhat.com&gt;</dd>
   <dt>Cluster</dt><dd>ci-ln-x14vilt-76ef8 (AWS, us-west-2), launched with the PR #392 image</dd>
   <dt>Payload</dt><dd><code class="inline">5.2.0-0-2026-12-07-184248-test-ci-ln-x14vilt-latest</code></dd>
@@ -148,7 +148,55 @@ good   kubernetes.io/tls   2      7s
    resourceVersion @ t=30 = 39640
    >>> STABLE - no hotloop/no spurious updates</pre>
 
-<h2>5. Cluster-wide health — nothing messed up</h2>
+<h2>5. Upgrade / legacy-wedge self-heal (existing customer clusters)</h2>
+<p>
+An operator upgrade reaches this fix only through the <em>state it finds on the Service</em>. A service wedged by the
+<strong>pre-fix</strong> operator carries <code class="inline">serving-cert-generation-error-num=10</code> and the error
+message annotations but <strong>no <code class="inline">serving-cert-generation-error-name</code></strong> (the old code
+never wrote that annotation). The upgrade is therefore reproduced faithfully by hand-crafting that exact pre-fix state and
+letting the already-running fixed operator perform its first reconcile — no binary swap required, which is why it can be
+proven on a cluster that is already on the latest version.
+</p>
+
+<h3>Case 1 — legacy wedge repointed at a VALID name whose secret is missing → must self-heal</h3>
+<pre class="term">--- injected PRE-FIX wedge (the manifest applied; what an OLD operator leaves behind) ---
+   service.beta.openshift.io/serving-cert-secret-name          = healme   (valid; secret does NOT exist)
+   service.beta.openshift.io/serving-cert-generation-error-num = 10
+   service.beta.openshift.io/serving-cert-generation-error     = secret generation failed (simulated legacy wedge)
+   service.alpha.openshift.io/serving-cert-generation-error-num = 10
+   service.alpha.openshift.io/serving-cert-generation-error     = secret generation failed (simulated legacy wedge)
+   NOTE: there is NO serving-cert-generation-error-name annotation — the old code never wrote it.
+
+--- the running FIXED operator reconciles (watch loop) ---
+   t=2s  secret=[healme]  #error-annotations=0
+   >>> SELF-HEALED on upgrade
+   (the very first annotation read already showed the healed state — recovery beat the first poll)
+
+--- final annotations ---
+   service.beta.openshift.io/serving-cert-secret-name = healme
+   service.beta.openshift.io/serving-cert-signed-by    = openshift-service-serving-signer@1796670147
+   service.alpha.openshift.io/serving-cert-signed-by   = openshift-service-serving-signer@1796670147</pre>
+<p class="tick">✓ A service wedged by the old operator and then repointed at a valid name recovers immediately after upgrade — no manual intervention.</p>
+
+<h3>Case 2 — legacy wedge still on an INVALID name → bounded re-try, must not hotloop</h3>
+<pre class="term">--- injected PRE-FIX wedge, name stays INVALID (Bad_Still), NO error-name ---
+   secret-name=Bad_Still  error-num=10 (beta+alpha)  (no error-name)
+
+--- after the fixed operator reconciles (clears stale state, re-attempts, re-wedges) ---
+   service.beta.openshift.io/serving-cert-secret-name           = Bad_Still
+   service.beta.openshift.io/serving-cert-generation-error-num  = 10
+   service.beta.openshift.io/serving-cert-generation-error-name = Bad_Still   &lt;-- now populated by the fixed code
+   service.beta.openshift.io/serving-cert-generation-error      = Secret "Bad_Still" is invalid: metadata.name: ...
+   (alpha annotations identical)
+
+   resourceVersion @ t=0  = 49003
+   resourceVersion @ t=30 = 49003
+   >>> STABLE after re-wedge — bounded re-try, NO hotloop
+   controller log panics/fatal: 0</pre>
+<p class="tick">✓ A still-invalid legacy wedge makes one bounded recovery attempt (≤ maxRetries), re-records <code class="inline">error-name</code>, then goes quiet — no runaway churn.</p>
+<div class="note">The upgrade is captured entirely by the annotation state on the Service, not by the operator binary that produced it — so replaying that state against the fixed operator on the current cluster is an exact stand-in for the first post-upgrade reconcile.</div>
+
+<h2>6. Cluster-wide health — nothing messed up</h2>
 <pre class="term">$ oc get clusteroperators (evaluated)
 ALL 35 ClusterOperators Available, not Degraded, not Progressing
 
@@ -169,7 +217,7 @@ lines were a transient leader-election lease timeout and benign <code class="inl
 optimistic-concurrency retries — unrelated to the serving-cert controller or this fix.
 </div>
 
-<h2>6. Verdict</h2>
+<h2>7. Verdict</h2>
 <table>
   <tr><th>#</th><th>Check</th><th>Result</th></tr>
   <tr><td>1</td><td>Provenance — running binary has #392 symbols</td><td><span class="tick">✓</span></td></tr>
@@ -183,13 +231,16 @@ optimistic-concurrency retries — unrelated to the serving-cert controller or t
   <tr><td>9</td><td>Rapid toggle (original repro) clean</td><td><span class="tick">✓</span></td></tr>
   <tr><td>10</td><td>No-churn on healthy service</td><td><span class="tick">✓</span></td></tr>
   <tr><td>11</td><td>Cluster-wide health (35 COs, 0 panics, restarts are bring-up)</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>12</td><td>Upgrade self-heal — legacy wedge (no error-name) + valid name recovers</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>13</td><td>Upgrade legacy wedge + still-invalid name → bounded re-try, no hotloop</td><td><span class="tick">✓</span></td></tr>
 </table>
 <p><strong>No issues found.</strong> The fix behaves correctly across all scenarios, preserves the hot-loop guard and the
 #386 behavior, generates correct certs (incl. headless wildcards), and does not disturb cluster health. Safe to merge.</p>
 
 <footer>
-  Generated 2026-12-07 for OCPBUGS-153180 / PR #392 from the verbatim capture log
-  <code class="inline">ocpbugs153180-proof.log</code>. Complementary proof: unit tests (incl. end-to-end
+  Generated 2026-12-07 for OCPBUGS-153180 / PR #392 from the verbatim capture logs
+  <code class="inline">ocpbugs153180-proof.log</code> and <code class="inline">ocpbugs153180-upgrade-proof.log</code>.
+  Complementary proof: unit tests (incl. end-to-end
   <code class="inline">TestSyncResetsFailureCounterOnSecretNameChange</code>) and green Prow CI on #392.
 </footer>
 
