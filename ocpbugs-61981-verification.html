@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCPBUGS-61981 — Live Verification Report</title>
+<style>
+  :root {
+    --bg:#fff; --fg:#1a1a1a; --muted:#5a6572; --border:#e1e4e8; --card:#f6f8fa;
+    --accent:#0969da; --pass:#1a7f37; --pass-bg:#dafbe1; --warn:#9a6700; --warn-bg:#fff8c5;
+    --term-bg:#0d1117; --term-fg:#e6edf3; --chip:#eef1f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1; --border:#30363d; --card:#161b22;
+      --accent:#4493f8; --pass:#3fb950; --pass-bg:#12331c; --warn:#d29922; --warn-bg:#352b14;
+      --term-bg:#010409; --term-fg:#e6edf3; --chip:#21262d;
+    }
+  }
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;line-height:1.6;color:var(--fg);background:var(--bg);max-width:1000px;margin:0 auto;padding:32px 20px 80px}
+  h1{font-size:1.8rem;margin:0 0 4px}
+  h2{font-size:1.25rem;margin:38px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--border)}
+  .sub{color:var(--muted);margin:0 0 18px}
+  a{color:var(--accent)}
+  .badge{display:inline-block;font-weight:600;font-size:.85rem;padding:3px 12px;border-radius:999px;background:var(--pass-bg);color:var(--pass);border:1px solid var(--pass)}
+  .badge.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+  .meta{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin:20px 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;font-size:.92rem}
+  .meta dt{color:var(--muted);font-weight:600}
+  .meta dd{margin:0;word-break:break-all}
+  code.inline{background:var(--chip);padding:1px 6px;border-radius:5px;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.88em}
+  pre.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:14px 16px;overflow-x:auto;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.8rem;line-height:1.5;margin:10px 0;border:1px solid var(--border);white-space:pre-wrap;word-break:break-word}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:.92rem}
+  th,td{text-align:left;padding:8px 12px;border:1px solid var(--border);vertical-align:top}
+  th{background:var(--card);font-weight:600}
+  .tick{color:var(--pass);font-weight:700}
+  .warnmark{color:var(--warn);font-weight:700}
+  .note{border-left:4px solid var(--accent);background:var(--card);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0;font-size:.92rem}
+  .note.warn{border-left-color:var(--warn)}
+  footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--border);color:var(--muted);font-size:.82rem}
+  @media print{body{max-width:none}pre.term{background:#f6f8fa;color:#111}}
+</style>
+</head>
+<body>
+
+<h1>OCPBUGS-61981 — Live Cluster Verification</h1>
+<p class="sub">Clear stale <code class="inline">serving-cert-generation-error</code> / <code class="inline">-error-num</code> annotations when the serving cert is valid · service-ca-operator</p>
+<p><span class="badge">REPORTED BUG: FIX VERIFIED — PASS</span> &nbsp; <span class="badge warn">SCOPE: one documented limitation (see §7)</span></p>
+
+<dl class="meta">
+  <dt>Jira</dt><dd><a href="https://redhat.atlassian.net/browse/OCPBUGS-61981">OCPBUGS-61981</a></dd>
+  <dt>Pull Request</dt><dd><a href="https://github.com/openshift/service-ca-operator/pull/386">openshift/service-ca-operator#386</a> (head <code class="inline">46001411</code>)</dd>
+  <dt>Verified</dt><dd>2026-12-07 (UTC capture window 13:17:06Z → 13:20:12Z)</dd>
+  <dt>Verified by</dt><dd>Vishvranjan Mishra &lt;vismishr@redhat.com&gt;</dd>
+  <dt>Cluster</dt><dd>ci-ln-n1r9spt-76ef8 (AWS) — launched with the PR image</dd>
+  <dt>Payload</dt><dd><code class="inline">5.2.0-0-2026-12-07-112917-test-ci-ln-n1r9spt-latest</code></dd>
+  <dt>Operator image</dt><dd><code class="inline">registry.build05.ci.openshift.org/ci-ln-n1r9spt/stable@sha256:5940132f0d94737304cc0cb39ed31cb65477d73df91d68fde56d91acf0930c11</code></dd>
+</dl>
+
+<div class="note">
+All terminal blocks below are <strong>verbatim live output</strong> captured during the session into
+<code class="inline">ocpbugs61981-proof.log</code> and transcribed unedited. Long cert-error strings were truncated by the
+capture command itself (shown with a trailing <code class="inline">...</code>).
+</div>
+
+<h2>1. Result matrix</h2>
+<table>
+  <tr><th>#</th><th>Axis</th><th>What was verified</th><th>Result</th></tr>
+  <tr><td>1</td><td>Provenance</td><td>Running binary contains PR #386's new symbols</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>2</td><td>Core bug</td><td>invalid → valid (existing secret): wedged at 10, then cleared</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>3</td><td>Safety / no-churn</td><td>healthy service not updated (no hotloop)</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>4</td><td>Alpha annotations</td><td><code class="inline">service.alpha.*</code> path recovers</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>5</td><td>Headless service</td><td>wildcard-subject cert path recovers</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>6</td><td>No crashes</td><td>0 panic/fatal in controller logs; CO healthy</td><td><span class="tick">✓ PASS</span></td></tr>
+  <tr><td>7</td><td>Scope boundary</td><td>brand-new (uncreated) secret name at maxRetries stays wedged</td><td><span class="warnmark">⚠ LIMITATION (documented)</span></td></tr>
+</table>
+
+<h2>2. Context &amp; cluster</h2>
+<pre class="term">$ oc whoami
+kube:admin
+
+$ oc config current-context
+default/api-ci-ln-n1r9spt-76ef8-aws-3-ci-openshift-org:6443/kube:admin
+
+$ oc get clusterversion version -o jsonpath='{.status.desired.version}'
+5.2.0-0-2026-12-07-112917-test-ci-ln-n1r9spt-latest
+
+$ oc get co service-ca
+NAME         VERSION                                               AVAILABLE   PROGRESSING   DEGRADED   SINCE
+service-ca   5.2.0-0-2026-12-07-112917-test-ci-ln-n1r9spt-latest   True        False         False      88m</pre>
+
+<h2>3. Axis 1 — Provenance (the running code IS this PR)</h2>
+<p>Release metadata and image labels were empty for the git commit (CI fast-build), so provenance was proven at the
+<strong>binary-symbol</strong> level instead: the three functions that PR #386 introduces are compiled into the running
+operator. These symbols do not exist in pre-fix code.</p>
+<pre class="term">operand pod = service-ca-7b94b6597-nt8wd
+
+$ oc get deploy service-ca-operator -n openshift-service-ca-operator -o jsonpath='{...image}'
+registry.build05.ci.openshift.org/ci-ln-n1r9spt/stable@sha256:5940132f0d94737304cc0cb39ed31cb65477d73df91d68fde56d91acf0930c11
+
+$ oc exec -n openshift-service-ca service-ca-7b94b6597-nt8wd -- grep -c 'servingCertSatisfied' /usr/bin/service-ca-operator
+3
+$ oc exec -n openshift-service-ca service-ca-7b94b6597-nt8wd -- grep -c 'clearErrorAnnotations' /usr/bin/service-ca-operator
+3
+$ oc exec -n openshift-service-ca service-ca-7b94b6597-nt8wd -- grep -c 'hasErrorAnnotations' /usr/bin/service-ca-operator
+1</pre>
+
+<h2>4. Axis 2 — Core end-to-end (invalid → valid, existing secret)</h2>
+<pre class="term">--- Step 1: create service with VALID annotation ---
+$ oc get secret e2e-secret -n ocpbugs-61981-test
+NAME         TYPE                DATA   AGE
+e2e-secret   kubernetes.io/tls   2      7s
+
+service annotations after mint:
+    service.alpha.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796644116
+    service.beta.openshift.io/serving-cert-secret-name = e2e-secret
+    service.beta.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796644116
+
+--- Step 2: switch to INVALID name (drives real failures to maxRetries) ---
+$ # watch error-num climb
+   t=2s  error-num=6
+   t=4s  error-num=10
+   >>> reached maxRetries (wedged)
+error annotations present while wedged:
+    service.alpha.openshift.io/serving-cert-generation-error = Secret "Bad_Name" is invalid: metadata.name: Invalid value: "Bad_Name"...
+    service.alpha.openshift.io/serving-cert-generation-error-num = 10
+    service.beta.openshift.io/serving-cert-generation-error  = Secret "Bad_Name" is invalid: metadata.name: Invalid value: "Bad_Name"...
+    service.beta.openshift.io/serving-cert-generation-error-num  = 10
+    service.beta.openshift.io/serving-cert-secret-name = Bad_Name
+
+--- Step 3: switch BACK to VALID name ---
+$ # watch error-annotation count
+   t=2s  #error-annotations=0
+   >>> CLEARED — fix works
+final annotations (recovered):
+    service.alpha.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796644116
+    service.beta.openshift.io/serving-cert-secret-name = e2e-secret
+    service.beta.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796644116</pre>
+
+<h3>Real controller logs during the wedge</h3>
+<pre class="term">$ oc logs -n openshift-service-ca deploy/service-ca --since-time=2026-12-07T13:17:45Z --tail=6 | grep -o 'ServiceServingCertController.*metadata.name'
+ServiceServingCertController" controller failed to sync "ocpbugs-61981-test/e2e", err: Secret "Bad_Name" is invalid: metadata.name
+ServiceServingCertController" controller failed to sync "ocpbugs-61981-test/e2e", err: Secret "Bad_Name" is invalid: metadata.name
+ServiceServingCertController" controller failed to sync "ocpbugs-61981-test/e2e", err: Secret "Bad_Name" is invalid: metadata.name</pre>
+
+<h2>5. Axis 3 — Safety: no hotloop / no spurious updates</h2>
+<p>The biggest regression risk a reviewer worries about: does the new clear-path spam <code class="inline">Update</code> on
+healthy services? It does not — a satisfied, error-free service's <code class="inline">resourceVersion</code> is unchanged
+over 30s.</p>
+<pre class="term">$ # resourceVersion of a satisfied, error-free service, sampled 30s apart
+   resourceVersion @ t=0   = 54959
+   resourceVersion @ t=30s = 54959
+   >>> STABLE — fix does not update/hotloop healthy services</pre>
+
+<h2>6. Axes 4–6 — Alpha, headless, crash-free</h2>
+<pre class="term">===== ALPHA annotations =====
+wedged alpha service at error-num=10
+after recovery: #error-annotations=0  -> CLEARED
+
+===== HEADLESS service (wildcard subjects) =====
+wedged headless service at error-num=10
+after recovery: #error-annotations=0  -> CLEARED
+
+===== FINAL HEALTH =====
+$ oc get co service-ca
+service-ca   5.2.0-0-2026-12-07-112917-...   True   False   False   91m
+
+$ oc logs -n openshift-service-ca deploy/service-ca --tail=300 | grep -ciE 'panic|fatal'
+0</pre>
+
+<h2>7. Axis 7 — Scope boundary (⚠ read before signing)</h2>
+<p>This fix covers switching back to a valid secret name whose Secret <strong>already exists</strong>. It does
+<strong>not</strong> recover a service that, while already maxed at 10 retries, is pointed at a <strong>brand-new</strong>
+secret name that was never created — that remains wedged and no new Secret is minted. This is a separate issue (it needs a
+"reset the counter when the target secret name changes" change) and is out of scope for this PR.</p>
+<pre class="term">===== SCOPE BOUNDARY (brand-new secret name while wedged) =====
+wedged edge service at error-num=10
+switched to BRAND-NEW valid name 'edge-secret-NEW' (no such secret); observing 16s
+   new secret edge-secret-NEW exists? = NO
+   error-num = 10
+   >>> STILL WEDGED (expected): fix does NOT cover not-yet-created secret name at maxRetries</pre>
+<div class="note warn">
+<strong>Sign-off gate:</strong> confirm the OCPBUGS-61981 reproduction steps match §4/§6 (switch back to an
+<em>existing</em> valid secret). If the Jira repro is the §7 scenario (a brand-new name), this fix is incomplete and
+should not be marked verified yet.
+</div>
+
+<h2>8. Why this is conclusive</h2>
+<p>
+At Step 2 the service reached <code class="inline">error-num = 10</code>. In the unpatched controller,
+<code class="inline">Sync</code> returns early at <code class="inline">getNumFailures() &gt;= maxRetries</code> before any
+clearing logic, so the annotations stay stuck. At Step 3 the running build — proven by §3 to contain
+<code class="inline">servingCertSatisfied()</code> / <code class="inline">clearErrorAnnotations()</code> — cleared them within
+~2s. Because no cert regeneration occurs when the secret is already valid, the <em>only</em> code path that can clear here
+is the one this PR adds. Combined with the unit test (fails pre-fix, passes post-fix) and green CI, causation is
+established.
+</p>
+
+<h2>9. Cleanup</h2>
+<pre class="term">$ oc delete ns ocpbugs-61981-test --wait=false
+namespace "ocpbugs-61981-test" deleted</pre>
+<p>CVO/operator were temporarily scaled down during an earlier isolation test and restored; the
+<code class="inline">service-ca</code> cluster operator is healthy (<code class="inline">Available=True, Progressing=False,
+Degraded=False</code>).</p>
+
+<footer>
+  Generated 2026-12-07 for OCPBUGS-61981 / PR #386 from the verbatim capture log
+  <code class="inline">ocpbugs61981-proof.log</code>. Independent proof layers: unit test (code-level before/after),
+  Prow CI (unit / verify / e2e-aws ×3 / images), and this live cluster run.
+</footer>
+
+</body>
+</html>
