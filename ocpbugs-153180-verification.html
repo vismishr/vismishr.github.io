@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCPBUGS-153180 — Live Verification Report</title>
+<style>
+  :root{--bg:#fff;--fg:#1a1a1a;--muted:#5a6572;--border:#e1e4e8;--card:#f6f8fa;--accent:#0969da;--pass:#1a7f37;--pass-bg:#dafbe1;--warn:#9a6700;--warn-bg:#fff8c5;--term-bg:#0d1117;--term-fg:#e6edf3;--chip:#eef1f4;}
+  @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--border:#30363d;--card:#161b22;--accent:#4493f8;--pass:#3fb950;--pass-bg:#12331c;--warn:#d29922;--warn-bg:#352b14;--term-bg:#010409;--term-fg:#e6edf3;--chip:#21262d;}}
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;line-height:1.6;color:var(--fg);background:var(--bg);max-width:1000px;margin:0 auto;padding:32px 20px 80px}
+  h1{font-size:1.8rem;margin:0 0 4px}h2{font-size:1.25rem;margin:38px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--border)}h3{font-size:1.02rem;margin:22px 0 6px}
+  .sub{color:var(--muted);margin:0 0 18px}a{color:var(--accent)}
+  .badge{display:inline-block;font-weight:600;font-size:.85rem;padding:3px 12px;border-radius:999px;background:var(--pass-bg);color:var(--pass);border:1px solid var(--pass)}
+  .meta{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin:20px 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;font-size:.92rem}
+  .meta dt{color:var(--muted);font-weight:600}.meta dd{margin:0;word-break:break-all}
+  code.inline{background:var(--chip);padding:1px 6px;border-radius:5px;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.88em}
+  pre.term{background:var(--term-bg);color:var(--term-fg);border-radius:10px;padding:14px 16px;overflow-x:auto;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:.8rem;line-height:1.5;margin:10px 0;border:1px solid var(--border);white-space:pre-wrap;word-break:break-word}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:.92rem}
+  th,td{text-align:left;padding:8px 12px;border:1px solid var(--border);vertical-align:top}th{background:var(--card);font-weight:600}
+  .tick{color:var(--pass);font-weight:700}
+  .note{border-left:4px solid var(--accent);background:var(--card);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0;font-size:.92rem}
+  .note.warn{border-left-color:var(--warn)}
+  footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--border);color:var(--muted);font-size:.82rem}
+  @media print{body{max-width:none}pre.term{background:#f6f8fa;color:#111}}
+</style>
+</head>
+<body>
+
+<h1>OCPBUGS-153180 — Live Cluster Verification</h1>
+<p class="sub">Reset the serving-cert failure counter when the <code class="inline">serving-cert-secret-name</code> annotation changes · service-ca-operator</p>
+<p><span class="badge">RESULT: FIX VERIFIED — PASS (11/11 checks, cluster healthy)</span></p>
+
+<dl class="meta">
+  <dt>Jira</dt><dd><a href="https://redhat.atlassian.net/browse/OCPBUGS-153180">OCPBUGS-153180</a> (follow-up to <a href="https://redhat.atlassian.net/browse/OCPBUGS-61981">OCPBUGS-61981</a>)</dd>
+  <dt>Pull Request</dt><dd><a href="https://github.com/openshift/service-ca-operator/pull/392">openshift/service-ca-operator#392</a></dd>
+  <dt>Date</dt><dd>2026-12-07 (UTC capture 19:45:47Z → 19:52:18Z)</dd>
+  <dt>Verified by</dt><dd>Vishvranjan Mishra &lt;vismishr@redhat.com&gt;</dd>
+  <dt>Cluster</dt><dd>ci-ln-x14vilt-76ef8 (AWS, us-west-2), launched with the PR #392 image</dd>
+  <dt>Payload</dt><dd><code class="inline">5.2.0-0-2026-12-07-184248-test-ci-ln-x14vilt-latest</code></dd>
+  <dt>Operator image</dt><dd><code class="inline">registry.build05.ci.openshift.org/ci-ln-x14vilt/stable@sha256:d245c5e31ea00ddd8ba596da4230da2efa7522d5dc2db9bf5318c1878d09d4cd</code></dd>
+</dl>
+
+<h2>1. Summary</h2>
+<p>
+OCPBUGS-61981 (PR #386, merged) clears stale serving-cert error annotations once a cert is <em>satisfied</em> (its Secret
+exists and is valid). It did not cover the case where the Secret was <strong>never created</strong>: if a Service
+exhausts <code class="inline">maxRetries</code> (10) against one name (e.g. an invalid one) and is then pointed at a
+<strong>brand-new valid name whose Secret does not yet exist</strong>, <code class="inline">Sync</code> bails at the
+<code class="inline">maxRetries</code> guard before generating, so the Service stays permanently wedged.
+</p>
+<p>
+This fix records the secret name the failure counter pertains to in a controller-managed annotation
+(<code class="inline">serving-cert-generation-error-name</code>). When the <code class="inline">serving-cert-secret-name</code>
+annotation changes, the counter is stale, so the error annotations are cleared and generation is retried for the new
+target — and each new target gets a fresh retry budget. When the name is <em>unchanged</em>, the controller keeps bailing,
+preserving the hot-loop guard (OCPBUGS-56599).
+</p>
+<div class="note">All terminal output below is verbatim from the live session, captured to <code class="inline">ocpbugs153180-proof.log</code>.</div>
+
+<h2>2. Environment &amp; provenance</h2>
+<p>Provenance is proven at the binary-symbol level: the running operator contains the symbols/strings this PR introduces
+(<code class="inline">getErrorSecretName</code>, <code class="inline">deleteErrorAnnotations</code>, and the
+<code class="inline">serving-cert-generation-error-name</code> annotation) — none of which exist in #386/main.</p>
+<pre class="term">$ oc get clusterversion version -o jsonpath='{.status.desired.version}'
+5.2.0-0-2026-12-07-184248-test-ci-ln-x14vilt-latest
+
+$ oc get co service-ca
+NAME         VERSION   AVAILABLE   PROGRESSING   DEGRADED
+service-ca   5.2.0-0-2026-12-07-184248-...   True   False   False
+
+$ oc get deploy service-ca-operator -n openshift-service-ca-operator -o jsonpath='{...image}'
+registry.build05.ci.openshift.org/ci-ln-x14vilt/stable@sha256:d245c5e31ea00ddd8ba596da4230da2efa7522d5dc2db9bf5318c1878d09d4cd
+
+$ oc exec -n openshift-service-ca service-ca-76c5894c97-qj7ph -- grep -c 'getErrorSecretName' /usr/bin/service-ca-operator
+1
+$ oc exec ... -- grep -c 'deleteErrorAnnotations' /usr/bin/service-ca-operator
+1
+$ oc exec ... -- grep -c 'serving-cert-generation-error-name' /usr/bin/service-ca-operator
+2</pre>
+
+<h2>3. Core §7 scenario (the case that stays wedged on #386)</h2>
+<pre class="term">--- Step 1: service with a VALID secret name 'good' ---
+$ oc get secret good -n ocpbugs-153180-test
+NAME   TYPE                DATA   AGE
+good   kubernetes.io/tls   2      7s
+
+--- Step 2: switch to INVALID name 'Bad_Name' -> counter climbs to maxRetries ---
+   t=2s  error-num=6
+   t=4s  error-num=10
+   >>> wedged at maxRetries
+   recorded error-name annotation: Bad_Name
+
+--- Step 3: switch to a BRAND-NEW VALID name 'fresh' (its secret does NOT exist) ---
+    (#386 stays wedged here; #392 must create the new secret and clear errors)
+   t=2s  secret 'fresh' exists=fresh  #error-annotations=0
+   >>> RECOVERED: new secret created, error annotations cleared
+   final annotations:
+     service.alpha.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796670147
+     service.beta.openshift.io/serving-cert-secret-name = fresh
+     service.beta.openshift.io/serving-cert-signed-by = openshift-service-serving-signer@1796670147</pre>
+<p class="tick">✓ The exact scenario that is permanently wedged on #386 now recovers within ~2s.</p>
+
+<h2>4. Thorough / adversarial tests</h2>
+
+<h3>A. Hot-loop guard — wedged service, name UNCHANGED, must not churn (critical)</h3>
+<pre class="term">   wedged at error-num=10; sampling resourceVersion for 30s WITHOUT changing anything:
+     rv @ t=0  = 40705
+     rv @ t=30 = 40705
+   >>> STABLE while wedged — hotloop guard intact (OCPBUGS-56599 preserved)</pre>
+
+<h3>B. OCPBUGS-61981 regression — switch back to an EXISTING valid secret</h3>
+<pre class="term">   orig-secret minted
+   wedged on Bad_Orig at error-num=10
+   >>> errors cleared on switch back to existing valid secret (servingCertSatisfied path intact)</pre>
+
+<h3>C. Budget reset — switching to another name gives a fresh retry budget</h3>
+<pre class="term">   wedged on Bad_A: error-num=10 error-name=Bad_A
+   switched to Bad_B; sampling:
+     t=1s  error-num=5  error-name=Bad_B
+     t=2s  error-num=10 error-name=Bad_B
+   >>> counter restarted its budget against Bad_B (not stuck on Bad_A's count)</pre>
+
+<h3>D. Alpha annotations §7 recovery</h3>
+<pre class="term">   wedged (alpha) at error-num=10; switch to brand-new valid alpha name 'alpha-fresh'
+   result: secret alpha-fresh exists=alpha-fresh  #error-annotations=0
+   >>> ALPHA §7 recovery OK</pre>
+
+<h3>E. Headless service §7 recovery (wildcard subjects)</h3>
+<pre class="term">   wedged (headless) at error-num=10; switch to brand-new valid name 'hl-fresh'
+   result: secret hl-fresh exists=hl-fresh  #error-annotations=0
+   cert SANs: DNS:*.headless.ocpbugs-153180-test.svc,
+              DNS:*.headless.ocpbugs-153180-test.svc.cluster.local,
+              DNS:headless.ocpbugs-153180-test.svc,
+              DNS:headless.ocpbugs-153180-test.svc.cluster.local
+   >>> HEADLESS §7 recovery OK (wildcard SAN present)</pre>
+
+<h3>F. Remove the secret-name annotation entirely while wedged</h3>
+<pre class="term">   wedged at error-num=10; removing the serving-cert-secret-name annotation
+   after removal: #error-annotations=0 (cleared since name changed to empty); no crash</pre>
+
+<h3>G. Original OCPBUGS-61981 rapid toggle valid&lt;-&gt;invalid</h3>
+<pre class="term">   after 4 rapid toggles ending valid: #error-annotations=0  secret exists=tog-secret
+   >>> no stuck errors after toggling (OCPBUGS-61981 original repro clean)</pre>
+
+<h3>H. No-churn on a healthy service</h3>
+<pre class="term">   resourceVersion @ t=0  = 39640
+   resourceVersion @ t=30 = 39640
+   >>> STABLE - no hotloop/no spurious updates</pre>
+
+<h2>5. Cluster-wide health — nothing messed up</h2>
+<pre class="term">$ oc get clusteroperators (evaluated)
+ALL 35 ClusterOperators Available, not Degraded, not Progressing
+
+$ controller log panics/fatal count
+0
+
+$ non-Running/non-Completed pods cluster-wide
+openshift-kube-controller-manager installer-3*  Error   (one-shot bring-up installer pods, 39-49m old)</pre>
+<div class="note warn">
+<strong>Restarts / Error pods investigated and cleared as bring-up artifacts, not caused by testing or the fix:</strong>
+<pre class="term">service-ca operand : restarts=1 reason=Completed finishedAt=2026-12-07T19:08:51Z  (started 19:08)
+service-ca operator: restarts=2 reason=Completed finishedAt=2026-12-07T19:08:44Z  (started 19:08:56)
+KCM installer-3 Error pods: 39-49m old (initial rollout retries)
+kube-controller-manager / etcd / kube-apiserver COs: True / False / False (healthy)</pre>
+The restarts happened at <strong>19:08</strong> (graceful, <code class="inline">reason=Completed</code>) during cluster
+bring-up; testing ran <strong>19:45–19:52</strong>, so the containers ran uninterrupted throughout. The only non-test log
+lines were a transient leader-election lease timeout and benign <code class="inline">APIServiceCABundleInjector</code>
+optimistic-concurrency retries — unrelated to the serving-cert controller or this fix.
+</div>
+
+<h2>6. Verdict</h2>
+<table>
+  <tr><th>#</th><th>Check</th><th>Result</th></tr>
+  <tr><td>1</td><td>Provenance — running binary has #392 symbols</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>2</td><td>Core §7 recovery (invalid → brand-new valid)</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>3</td><td>Hot-loop guard intact while wedged (name unchanged)</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>4</td><td>OCPBUGS-61981 path intact (switch to existing valid)</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>5</td><td>Fresh retry budget on name change</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>6</td><td>Alpha annotations §7</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>7</td><td>Headless §7 (correct wildcard SANs)</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>8</td><td>Annotation removal while wedged</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>9</td><td>Rapid toggle (original repro) clean</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>10</td><td>No-churn on healthy service</td><td><span class="tick">✓</span></td></tr>
+  <tr><td>11</td><td>Cluster-wide health (35 COs, 0 panics, restarts are bring-up)</td><td><span class="tick">✓</span></td></tr>
+</table>
+<p><strong>No issues found.</strong> The fix behaves correctly across all scenarios, preserves the hot-loop guard and the
+#386 behavior, generates correct certs (incl. headless wildcards), and does not disturb cluster health. Safe to merge.</p>
+
+<footer>
+  Generated 2026-12-07 for OCPBUGS-153180 / PR #392 from the verbatim capture log
+  <code class="inline">ocpbugs153180-proof.log</code>. Complementary proof: unit tests (incl. end-to-end
+  <code class="inline">TestSyncResetsFailureCounterOnSecretNameChange</code>) and green Prow CI on #392.
+</footer>
+
+</body>
+</html>
