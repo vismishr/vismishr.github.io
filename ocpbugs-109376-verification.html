@@ -62,6 +62,7 @@
       <li><strong>Regression found during this verification</strong> — the first iteration <em>always</em> rebuilt, which broke the default community-operators catalog on a malformed <code>oci://</code> relatedImage. <strong>Fixed:</strong> rebuild is now <em>conditional</em> — keep a valid shipped cache, rebuild only when it is missing/stale.</li>
       <li>All three catalogs (<code>redhat</code>, <code>certified</code>, <code>community</code>) now come up <code>Running</code>, 0 restarts, registry <code>SERVING</code>.</li>
       <li><strong>Committed &amp; pushed</strong> as <code>18cf10db09</code> to PR #9711, then <strong>re-verified end-to-end on a fresh cluster</strong> built from that commit's image (§9) — not a live patch.</li>
+      <li><strong>CI now green:</strong> the <code>e2e-aws</code> re-run on the fix is <code>SUCCESS / passed: true</code> (§8) — the same job that was red across ~15 tests on the unconditional-rebuild commit.</li>
     </ul>
   </div>
 
@@ -215,6 +216,15 @@ INFO Step agentic-qe-aws-create-hostedcluster failed after 30m31s.
 <span class="dim"># same cause as e2e-aws: the community-operators-catalog rebuild-cache CrashLoop keeps the HC Available=False.</span></pre>
 
     <p class="note">PR #9711 at <code>aa8e8497af</code> was therefore never mergeable — <code>e2e-aws</code> was red for this exact community-operators-catalog <code>rebuild-cache</code> crash, and <code>agentic-qe-aws</code> timed out for the same reason. The conditional-rebuild fix (§5–§7) is required to turn CI green.</p>
+
+    <h3>Re-run after the fix (commit <code>18cf10db09</code>) — now GREEN</h3>
+<pre><span class="dim"># pull-ci-…-e2e-aws build 2130307995890880512 (172 min)</span>
+finished.json → <span class="ok">result: SUCCESS   passed: true</span>
+<span class="dim"># build-log scan for the regression signatures:</span>
+rebuild-cache CrashLoopBackOff / community-operators-catalog / oci:// / "cache requires rebuild"  → <span class="ok">0 matches</span>
+--- FAIL: lines → <span class="ok">none</span>
+<span class="dim"># (prior failed run's log was 378 KB full of these; this passing run's log is a clean 19 KB)</span></pre>
+    <p class="note">The same job that was red across ~15 HostedCluster tests on the unconditional-rebuild commit is now fully green on the conditional-rebuild fix — end-to-end CI confirmation that both the original bug and the regression are resolved.</p>
   </div>
 
   <h2>9. Second verification — fresh cluster built from the pushed fix image <span class="badge b-pass">END-TO-END PASS</span></h2>
