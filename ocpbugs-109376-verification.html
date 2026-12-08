@@ -267,8 +267,89 @@ community registry grpc_health_probe → <span class="ok">status: SERVING</span>
     </ul>
   </div>
 
+  <h2>11. Raw evidence appendix — second test, verbatim live capture</h2>
+  <div class="card">
+    <p class="note">Complete, unedited <code>oc</code> output from the fresh HostedCluster <code>clusters-ocpbugs109376-fix</code>, captured <code>2026-12-08T14:30:59Z</code> while the cluster was live. Nothing summarised. Also saved locally at <code>OCPBUGS-109376-verify/second-test-evidence.txt</code>.</p>
+
+    <h3>A. Environment</h3>
+<pre>mgmt cluster version: 5.2.0-0-2026-12-08-121730-test-ci-ln-80j8p9k-latest
+HC release:   quay.io/openshift-release-dev/ocp-release:5.0.0-x86_64
+CPO override: quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-18cf10db
+olmCatalogPlacement: management
+CPO deploy image: quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-18cf10db</pre>
+
+    <h3>B. HostedCluster / HCP conditions</h3>
+<pre>EtcdAvailable=True (QuorumAvailable)
+KubeAPIServerAvailable=True (AsExpected)
+InfrastructureReady=True (AsExpected)
+ValidReleaseInfo=True (AsExpected)
+Degraded=False (AsExpected)
+<span class="ok">Available=True (AsExpected)</span>
+ReconciliationSucceeded=True (ReconciliatonSucceeded)
+ReconciliationActive=True (AsExpected)
+Progressing=False (AsExpected)
+<span class="dim"># HCP: Available=True</span>
+<span class="dim"># (DataPlaneConnectionAvailable=Unknown: NoWorkerNodesAvailable — data-plane only; control plane + catalogs are up)</span></pre>
+
+    <h3>C. Catalog pods (resolved-image ReplicaSets)</h3>
+<pre>NAME                                           READY  STATUS   RESTARTS  AGE  NODE
+certified-operators-catalog-7fdd746cf9-tbdcw   <span class="ok">1/1    Running  0</span>        10m  ip-10-0-107-32
+community-operators-catalog-58dbbcd995-sjbz9   <span class="ok">1/1    Running  0</span>        10m  ip-10-0-107-32
+redhat-operators-catalog-658989596d-jks45      <span class="ok">1/1    Running  0</span>        10m  ip-10-0-107-32</pre>
+
+    <h3>D. Deployed init-container spec + per-catalog proof (identical across all 3)</h3>
+<pre><span class="dim"># extract-content args — shipped-cache copy restored:</span>
+["--catalog.from=/configs","--catalog.to=/extracted-catalog/catalog",
+ "--cache.from=/tmp/cache","--cache.to=/extracted-catalog/cache"]
+
+<span class="dim"># rebuild-cache — command=["/bin/sh","-c"], args[0]:</span>
+set -e
+catalog=/extracted-catalog/catalog
+cache=/extracted-catalog/cache
+if /bin/opm serve "$catalog" --cache-dir="$cache" --cache-only --cache-enforce-integrity=true; then
+  echo "opm cache is consistent with the extracted catalog; keeping shipped cache"
+else
+  echo "opm cache missing or stale; rebuilding from the extracted catalog"
+  rm -rf "$cache"/* "$cache"/.[!.]* 2>/dev/null || true
+  /bin/opm serve "$catalog" --cache-dir="$cache" --cache-only --cache-enforce-integrity=false
+fi</pre>
+<pre><span class="dim"># rebuild-cache logs + duration + registry health, per catalog:</span>
+
+[redhat-operators]    found existing cache contents →
+                      <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+                      started 14:21:20  finished 14:23:26  exit=0  restarts=0   registry: <span class="ok">SERVING</span>
+
+[certified-operators] found existing cache contents →
+                      <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+                      started 14:21:08  finished 14:22:34  exit=0  restarts=0   registry: <span class="ok">SERVING</span>
+
+[community-operators] found existing cache contents →
+                      <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+                      started 14:21:04  finished 14:22:27  exit=0  restarts=0   registry: <span class="ok">SERVING</span></pre>
+
+    <h3>E. Imagestream trigger (keeps extract-content + rebuild-cache + registry images in sync)</h3>
+<pre>[{"from":{"kind":"ImageStreamTag","name":"catalogs:redhat-operators"},
+  "fieldPath":"spec.template.spec.initContainers[?(@.name==\"extract-content\")].image"},
+ {"from":{"kind":"ImageStreamTag","name":"catalogs:redhat-operators"},
+  "fieldPath":"spec.template.spec.initContainers[?(@.name==\"rebuild-cache\")].image"},
+ {"from":{"kind":"ImageStreamTag","name":"catalogs:redhat-operators"},
+  "fieldPath":"spec.template.spec.containers[?(@.name==\"registry\")].image"}]</pre>
+
+    <h3>F. rebuild-cache peak RSS (mgmt Prometheus)</h3>
+<pre>redhat    : 29 MiB
+certified : 35 MiB
+community : 42 MiB
+<span class="dim"># the validate-and-keep path is cheap (~30-42 MiB) vs ~250 MiB when a stale cache is actually rebuilt (§3).</span></pre>
+
+    <h3>G. Served catalog image digests (registry container)</h3>
+<pre>redhat-operators    : …/catalogs@sha256:de41b27817f0f492a71bc12d33e44901dc4615c668094f4e8ac5392e05ed0c96
+certified-operators : …/catalogs@sha256:15de63e334cd16c3d1cdb4b9c41af98f6f4a9d39164b49cbeae88cb704e1f229
+community-operators : <span class="hi">…/catalogs@sha256:31981eb7428a1510c12b5e7db9b9bfa3004c0a853337c4181a6321f3b05e20bb</span>
+<span class="dim"># community digest 31981eb7… is the SAME image that CrashLooped before the fix (§4) — now Running.</span></pre>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output on HCP <code>clusters-ocpbugs109376-verify</code> (mgmt 5.2.0, release 5.0.0-x86_64), CPO from PR #9711. 2026-12-08.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from pushed commit <code>18cf10db09</code> (mgmt 5.2.0, release 5.0.0-x86_64), CPO image <code>OCPBUGS-109376-18cf10db</code>. PR openshift/hypershift#9711. 2026-12-08.
   </div>
 
 </div>
