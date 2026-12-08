@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCPBUGS-109376 — Live Verification (PR #9711)</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+    --text:#e6edf3; --muted:#9198a1; --green:#3fb950; --red:#f85149;
+    --amber:#d29922; --blue:#58a6ff; --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;line-height:1.55;}
+  .wrap{max-width:1040px;margin:0 auto;padding:32px 20px 80px;}
+  h1{font-size:26px;margin:0 0 4px;}
+  h2{font-size:19px;margin:38px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--border);}
+  h3{font-size:15px;margin:22px 0 8px;color:var(--blue);}
+  .sub{color:var(--muted);font-size:14px;margin-bottom:22px;}
+  .badge{display:inline-block;padding:2px 10px;border-radius:20px;font-size:12px;font-weight:600;vertical-align:middle;}
+  .b-pass{background:rgba(63,185,80,.15);color:var(--green);border:1px solid rgba(63,185,80,.4);}
+  .b-fail{background:rgba(248,81,73,.15);color:var(--red);border:1px solid rgba(248,81,73,.4);}
+  .b-warn{background:rgba(210,153,34,.15);color:var(--amber);border:1px solid rgba(210,153,34,.4);}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:18px 20px;margin:14px 0;}
+  .card.fail{border-left:4px solid var(--red);}
+  .card.pass{border-left:4px solid var(--green);}
+  .card.warn{border-left:4px solid var(--amber);}
+  table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px;}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top;}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em;}
+  td.k{color:var(--muted);white-space:nowrap;width:1%;}
+  code{font-family:var(--mono);background:var(--panel2);padding:1px 6px;border-radius:5px;font-size:13px;}
+  pre{background:#010409;border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.5;margin:10px 0;}
+  pre .ok{color:var(--green);} pre .bad{color:var(--red);} pre .dim{color:var(--muted);} pre .hi{color:var(--amber);}
+  .kv{display:grid;grid-template-columns:200px 1fr;gap:4px 16px;font-size:14px;}
+  .kv div.k{color:var(--muted);}
+  ul{margin:8px 0;padding-left:22px;} li{margin:4px 0;}
+  .pill{font-family:var(--mono);font-size:12px;color:var(--muted);}
+  .note{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:12px 16px;font-size:13.5px;color:var(--muted);}
+  .step{counter-reset:none;}
+  a{color:var(--blue);}
+  .foot{margin-top:40px;color:var(--muted);font-size:12.5px;border-top:1px solid var(--border);padding-top:16px;}
+  .tl{list-style:none;padding-left:0;}
+  .tl li{padding:6px 0 6px 26px;position:relative;}
+  .tl li::before{content:"";position:absolute;left:4px;top:12px;width:9px;height:9px;border-radius:50%;background:var(--blue);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>OCPBUGS-109376 — Live Cluster Verification</h1>
+  <div class="sub">
+    PR <a href="https://github.com/openshift/hypershift/pull/9711">openshift/hypershift#9711</a>
+    &nbsp;·&nbsp; <em>Rebuild opm cache for OLM catalogs under <code>olmCatalogPlacement: Management</code></em><br>
+    Verified on a real AWS HostedControlPlane · 2026-12-08
+  </div>
+
+  <div class="card pass">
+    <strong>Final outcome:</strong> <span class="badge b-pass">FIXED &amp; VERIFIED</span>
+    <ul style="margin-top:12px">
+      <li><strong>Original bug (OCPBUGS-109376)</strong> — a stale opm cache in oc-mirror v2 filtered catalogs crashes the registry with <em>"cache requires rebuild"</em>. <strong>Fixed:</strong> the <code>rebuild-cache</code> init container regenerates a stale cache before the registry starts.</li>
+      <li><strong>Regression found during this verification</strong> — the first iteration <em>always</em> rebuilt, which broke the default community-operators catalog on a malformed <code>oci://</code> relatedImage. <strong>Fixed:</strong> rebuild is now <em>conditional</em> — keep a valid shipped cache, rebuild only when it is missing/stale.</li>
+      <li>All three catalogs (<code>redhat</code>, <code>certified</code>, <code>community</code>) now come up <code>Running</code>, 0 restarts, registry <code>SERVING</code>.</li>
+    </ul>
+  </div>
+
+  <h2>1. Test environment</h2>
+  <div class="card">
+    <div class="kv">
+      <div class="k">Management cluster</div><div><code>5.2.0</code> (AWS)</div>
+      <div class="k">HostedCluster / HCP ns</div><div><code>clusters/ocpbugs109376-verify</code> → <code>clusters-ocpbugs109376-verify</code></div>
+      <div class="k">HCP release image</div><div><code>quay.io/openshift-release-dev/ocp-release:5.0.0-x86_64</code></div>
+      <div class="k">CPO image (PR build)</div><div><code>quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-2026-12-08</code></div>
+      <div class="k">olmCatalogPlacement</div><div><code>management</code> &nbsp;<span class="pill">(API default — so this path is on by default)</span></div>
+      <div class="k">PR tip at test</div><div><code>aa8e8497af</code> &nbsp;<span class="pill">(+ conditional-rebuild fix below)</span></div>
+    </div>
+  </div>
+
+  <h2>2. The journey</h2>
+  <div class="card">
+    <ul class="tl">
+      <li>Deployed the PR's CPO build on a real HCP with <code>olmCatalogPlacement: management</code> — the condition that triggers OCPBUGS-109376.</li>
+      <li><span class="badge b-pass">✓</span> <strong>redhat</strong> &amp; <strong>certified</strong> catalogs came up <code>Running</code>: <code>rebuild-cache</code> regenerated the cache (redhat 20s / ~250&nbsp;MiB), registry <code>SERVING</code>. Original bug fixed.</li>
+      <li><span class="badge b-fail">✗</span> <strong>community</strong> catalog <code>CrashLoopBackOff</code> — the unconditional rebuild re-validated catalog content and fataled on a malformed <code>oci://</code> relatedImage.</li>
+      <li>Root-caused the regression (opm's cache <em>builder</em> is stricter than its <em>loader</em>), reworked the fix to a conditional rebuild, and <strong>re-verified on the same cluster</strong>: community now <code>Running</code>.</li>
+    </ul>
+  </div>
+
+  <h2>3. Original bug fixed — redhat-operators <span class="badge b-pass">PASS</span></h2>
+  <div class="card pass">
+    <table>
+      <tr><th>Metric</th><th>Value</th></tr>
+      <tr><td class="k">Pod</td><td><code>Running</code> · <code>1/1</code> · <strong>0 restarts</strong></td></tr>
+      <tr><td class="k">rebuild-cache init</td><td><strong>20 s</strong>, exit <code>0</code></td></tr>
+      <tr><td class="k">peak RSS</td><td><strong>~250 MiB</strong> <span class="pill">(registry request 420Mi — within budget → answers Salvatore #3a)</span></td></tr>
+      <tr><td class="k">registry gRPC</td><td><code>status: SERVING</code></td></tr>
+    </table>
+    <p class="pill">certified-operators: same — <code>Running 1/1</code>, rebuild 10s exit 0, <code>SERVING</code>.</p>
+  </div>
+
+  <h2>4. Regression found — community-operators <span class="badge b-fail">(before the rework)</span></h2>
+  <div class="card fail">
+    <p><code>rebuild-cache</code> CrashLoopBackOff'd:</p>
+<pre>level=info msg="building cache" cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="bad">level=fatal msg="failed to rebuild cache: build package index: process package \"kuadrant-operator\":
+  bundle \"kuadrant-operator.v0.10.0\" relatedImages[0].image:
+  invalid image pull spec \"oci://quay.io/kuadrant/wasm-shim:v0.5.0\": invalid reference format"</span></pre>
+    <h3>Root cause — opm's cache <em>builder</em> is stricter than its <em>loader</em></h3>
+    <p>A/B on the same community image (<code>catalogs@sha256:31981eb7…</code>) proved the previously-shipped cache was <strong>valid and served fine</strong>, and only a <em>rebuild</em> fails:</p>
+<pre><span class="dim"># load the SHIPPED cache (pre-fix behaviour)</span>
+opm serve /configs --cache-dir=/tmp/cache
+  → <span class="ok">"serving registry"</span>                         <span class="dim"># ✓ tolerates oci://</span>
+<span class="dim"># rebuild from scratch (unconditional-rebuild behaviour)</span>
+opm serve /configs --cache-dir=/new --cache-only
+  → <span class="bad">fatal: invalid image pull spec "oci://…"</span>   <span class="dim"># ✗ builder rejects it</span></pre>
+    <p class="note">Because <code>olmCatalogPlacement</code> defaults to <code>management</code>, an <em>always-rebuild</em> approach would convert a working default catalog into a crash loop on normal (connected) clusters — well beyond the disconnected scenario the PR targets.</p>
+  </div>
+
+  <h2>5. The fix — rebuild only when the shipped cache is stale</h2>
+  <div class="card">
+    <p>opm exposes <code>--cache-enforce-integrity</code>, which lets us <strong>validate without rebuilding</strong>:</p>
+    <table>
+      <tr><th>Invocation</th><th>Behaviour</th></tr>
+      <tr><td><code>--cache-only --cache-enforce-integrity=true</code></td><td>validate cache; <strong>exit 0 if valid, error if stale</strong> (never rebuilds)</td></tr>
+      <tr><td><code>--cache-only --cache-enforce-integrity=false</code></td><td>rebuild the cache from <code>/configs</code></td></tr>
+    </table>
+    <p><code>extract-content</code> again copies the shipped cache, and <code>rebuild-cache</code> runs:</p>
+<pre><span class="dim"># rebuild-cache init container</span>
+if opm serve $catalog --cache-dir=$cache --cache-only <span class="hi">--cache-enforce-integrity=true</span>; then
+  echo "keeping shipped cache"          <span class="dim"># valid → no rebuild, tolerates oci:// (community)</span>
+else
+  rm -rf $cache/*                        <span class="dim"># partial-cache recovery (Salvatore #3b)</span>
+  opm serve $catalog --cache-dir=$cache --cache-only <span class="hi">--cache-enforce-integrity=false</span>   <span class="dim"># stale → rebuild (OCPBUGS-109376)</span>
+fi</pre>
+    <p class="pill">Changed in all three catalog assets + <code>deployment_test.go</code>; <code>deployment.go</code> image-override path unchanged.</p>
+  </div>
+
+  <h2>6. Conditional logic verified — both branches</h2>
+  <div class="card pass">
+    <p>Direct probes on the live community image confirm each branch:</p>
+<pre><span class="dim"># VALID cache → validate exits 0, no rebuild</span>
+opm serve /configs --cache-dir=/tmp/cache --cache-only --cache-enforce-integrity=true
+  level=info msg="found existing cache contents"   <span class="ok">rc=0</span>
+
+<span class="dim"># EMPTY/stale cache → validate fails → else-branch rebuilds</span>
+opm serve /configs --cache-dir=/empty --cache-only --cache-enforce-integrity=true
+  <span class="bad">level=fatal msg="integrity check failed: … no such file or directory"</span>   <span class="dim"># → triggers rebuild</span></pre>
+  </div>
+
+  <h2>7. Re-verified on the live cluster — community-operators <span class="badge b-pass">FIXED</span></h2>
+  <div class="card pass">
+    <p>Applied the new init-container spec to the live <code>community-operators-catalog</code> Deployment and rolled a fresh pod:</p>
+<pre><span class="dim"># oc logs community-operators-catalog-74f788d7d9-kz4jb -c rebuild-cache</span>
+level=info msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache
+<span class="ok">opm cache is consistent with the extracted catalog; keeping shipped cache</span>
+
+<span class="dim"># init container statuses</span>
+extract-utilities: Completed   extract-content: Completed   <span class="ok">rebuild-cache: Completed (0 restarts)</span>
+
+<span class="dim"># pod + health</span>
+community-operators-catalog-74f788d7d9-kz4jb   <span class="ok">1/1   Running   0 restarts</span>
+registry grpc_health_probe → <span class="ok">status: SERVING</span></pre>
+    <p class="note">The shipped cache is valid, so it is kept as-is — the <code>oci://</code> rebuild is never attempted and the pod comes up healthy. The stale-cache path (OCPBUGS-109376) still rebuilds, as shown in §6 and by the redhat/certified results in §3.</p>
+  </div>
+
+  <h2>8. CI correlation — both AWS jobs failed on the same regression</h2>
+  <div class="card warn">
+    <p>The PR's own CI at commit <code>aa8e8497af</code> failed for <strong>exactly this regression</strong> — independent confirmation that it is real and systemic, not specific to this verification cluster:</p>
+    <table>
+      <tr><th>Prow job</th><th>Result</th><th>Failure signature</th></tr>
+      <tr>
+        <td><code>pull-ci-…-e2e-aws</code><br><span class="pill">build 2130259531677044736</span></td>
+        <td><span class="badge b-fail">FAILURE</span></td>
+        <td>~15 tests (<code>TestCreateCluster</code>, <code>TestNodePool</code>, <code>TestAutoscaling</code>, <code>TestKarpenter</code>, <code>TestUpgradeControlPlane</code>, <code>TestCreateClusterPrivate</code>, …) all failed <code>ValidateHostedCluster</code> with:<br><code>Available=False: ComponentsNotAvailable(community-operators-catalog … init container rebuild-cache: CrashLoopBackOff)</code></td>
+      </tr>
+      <tr>
+        <td><code>pull-ci-…-agentic-qe-aws</code><br><span class="pill">build 2130259411183079424</span></td>
+        <td><span class="badge b-fail">FAILURE</span></td>
+        <td>HostedCluster never reached <code>Available</code>: <code>oc wait --for=condition=Available … timed out</code> after 30m — the same community-catalog CrashLoop keeping the HC <code>Available=False</code>.</td>
+      </tr>
+    </table>
+
+    <h3>e2e-aws — raw log (build 2130259531677044736 · <code>build-log.txt</code>)</h3>
+<pre><span class="dim"># every cluster-validating test failed:</span>
+<span class="bad">--- FAIL: TestAutoscaling
+--- FAIL: TestCreateCluster
+--- FAIL: TestCreateClusterCustomConfig
+--- FAIL: TestCreateClusterHABreakGlassCredentials
+--- FAIL: TestCreateClusterPrivate
+--- FAIL: TestCreateClusterPrivateWithRouteKAS
+--- FAIL: TestCreateClusterProxy
+--- FAIL: TestCreateClusterRequestServingIsolation
+--- FAIL: TestKarpenter
+--- FAIL: TestKarpenterUpgradeControlPlane
+--- FAIL: TestNodePool
+--- FAIL: TestNodePoolAutoscalingScaleFromZero
+--- FAIL: TestUpgradeControlPlane</span>
+
+<span class="dim"># each with the same root condition on the HostedCluster:</span>
+eventually.go:218: observed *v1beta1.HostedCluster e2e-clusters-f9df9/autoscaling-88lbk invalid at
+  RV 122989 after 30m0s: incorrect condition: wanted Available=True, got
+  Available=False: ComponentsNotAvailable(1 component unavailable: community-operators-catalog.
+  First failure: community-operators-catalog — CrashLoopBackOff: Deployment
+  community-operators-catalog is not available: Deployment does not have minimum availability.;
+  <span class="bad">Pod community-operators-catalog-569f9b6ffd-h4mqs init container rebuild-cache: CrashLoopBackOff</span>)</pre>
+
+    <h3>agentic-qe-aws — raw log (build 2130259411183079424 · <code>build-log.txt</code>)</h3>
+<pre><span class="dim"># create-hostedcluster step waits for Available, times out at 30m:</span>
++ oc wait --timeout=30m --for=condition=Available --namespace=clusters hostedcluster/c7b926ca488cfaa00912
+<span class="bad">error: timed out waiting for the condition on hostedclusters/c7b926ca488cfaa00912</span>
+INFO Step agentic-qe-aws-create-hostedcluster failed after 30m31s.
+  * could not run steps: step agentic-qe-aws failed: "agentic-qe-aws" pre steps failed:
+    pod "agentic-qe-aws-create-hostedcluster" failed … <span class="bad">Container test exited with code 1</span>
+<span class="dim"># same cause as e2e-aws: the community-operators-catalog rebuild-cache CrashLoop keeps the HC Available=False.</span></pre>
+
+    <p class="note">PR #9711 at <code>aa8e8497af</code> was therefore never mergeable — <code>e2e-aws</code> was red for this exact community-operators-catalog <code>rebuild-cache</code> crash, and <code>agentic-qe-aws</code> timed out for the same reason. The conditional-rebuild fix (§5–§7) is required to turn CI green.</p>
+  </div>
+
+  <h2>9. Summary</h2>
+  <table>
+    <tr><th>Catalog</th><th>Cache path taken</th><th>Pod</th><th>Verdict</th></tr>
+    <tr><td>redhat-operators <span class="pill">(target)</span></td><td>rebuild (20s, ~250MiB)</td><td>Running 1/1, 0 restarts, SERVING</td><td><span class="badge b-pass">FIXED</span></td></tr>
+    <tr><td>certified-operators</td><td>rebuild (10s)</td><td>Running 1/1, 0 restarts, SERVING</td><td><span class="badge b-pass">PASS</span></td></tr>
+    <tr><td>community-operators</td><td>keep valid shipped cache</td><td>Running 1/1, 0 restarts, SERVING</td><td><span class="badge b-pass">FIXED</span> <span class="pill">(was CrashLoop)</span></td></tr>
+  </table>
+  <div class="card">
+    <strong>Remaining PR work:</strong>
+    <ul>
+      <li>Regenerate <code>zz_fixture_*</code> golden files for the three catalogs; run <code>make lint</code> / unit tests.</li>
+      <li>Rebuild &amp; push the CPO image from the updated assets and re-run the full in-cluster rollout (the §7 check used a live Deployment patch with CPO paused to verify the spec quickly).</li>
+      <li>Post this evidence to Salvatore's thread; request the <code>verified</code> label.</li>
+    </ul>
+  </div>
+
+  <div class="foot">
+    Generated from live <code>oc</code> output on HCP <code>clusters-ocpbugs109376-verify</code> (mgmt 5.2.0, release 5.0.0-x86_64), CPO from PR #9711. 2026-12-08.
+  </div>
+
+</div>
+</body>
+</html>
