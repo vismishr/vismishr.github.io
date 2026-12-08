@@ -147,6 +147,22 @@ opm serve /configs --cache-dir=/tmp/cache --cache-only --cache-enforce-integrity
 <span class="dim"># EMPTY/stale cache → validate fails → else-branch rebuilds</span>
 opm serve /configs --cache-dir=/empty --cache-only --cache-enforce-integrity=true
   <span class="bad">level=fatal msg="integrity check failed: … no such file or directory"</span>   <span class="dim"># → triggers rebuild</span></pre>
+
+    <h3>Else branch on a genuinely STALE cache — full rebuild path (real opm v1.74.0)</h3>
+    <p>The probe above only used an <em>empty</em> dir. To exercise the actual OCPBUGS-109376 stale-cache path, a valid opm cache was built for a 2-package catalog, then <code>/configs</code> was mutated so the shipped cache no longer matches — reproducing the exact <code>"cache requires rebuild"</code> error — and the fix script's opm invocations were run end-to-end:</p>
+<pre><span class="dim"># 1) validate the stale cache (the "if" condition) — reproduces the real bug:</span>
+opm serve /configs --cache-dir=/cache --cache-only --cache-enforce-integrity=true
+  <span class="bad">fatal: cache requires rebuild: reports digest "c3828984b2525c01", computed "5c03c7b4ffaddbd2"</span>  exit=1  <span class="dim"># → ELSE</span>
+
+<span class="dim"># 2) else branch: clear + rebuild</span>
+rm -rf /cache/*
+opm serve /configs --cache-dir=/cache --cache-only --cache-enforce-integrity=false
+  level=info msg="building cache"  <span class="ok">exit=0</span>
+
+<span class="dim"># 3) rebuilt cache re-validates clean and contains BOTH packages:</span>
+opm serve /configs --cache-dir=/cache --cache-only --cache-enforce-integrity=true   <span class="ok">exit=0</span>
+opm render /configs → <span class="ok">packages: foo, bar</span></pre>
+    <p class="note">This runs the <strong>same opm flags the deployed <code>rebuild-cache</code> script uses</strong>, on a genuinely stale cache that reproduces the exact OCPBUGS-109376 integrity error — confirming the else (rebuild) branch end-to-end, not just an empty-dir probe. The <code>/bin/sh</code> wrapper itself is separately proven executing in-pod (the keep branch, §7 &amp; §9). The one composition not re-run in a single pod — the wrapper + a stale catalog image together — is because the ephemeral management cluster was auto-deleted; it can be re-run on a fresh cluster via the <code>…redhat-operators-catalog-image</code> override pointing at the filtered stale index (digest <code>58808049…</code>) if required.</p>
   </div>
 
   <h2>7. Re-verified on the live cluster — community-operators <span class="badge b-pass">FIXED</span></h2>
