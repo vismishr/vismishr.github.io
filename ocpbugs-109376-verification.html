@@ -374,8 +374,60 @@ community-operators : <span class="hi">…/catalogs@sha256:31981eb7428a1510c12b5
 <span class="dim"># community digest 31981eb7… is the SAME image that CrashLooped before the fix (§4) — now Running.</span></pre>
   </div>
 
+  <h2>12. Third test — in-pod <code>else</code>/rebuild branch exercised end-to-end <span class="badge b-pass">ELSE BRANCH PROVEN</span></h2>
+  <div class="card">
+    <p class="note">Review follow-up: the earlier tests exercised the <em>validate-and-keep</em> (<code>if</code>) branch; §3/§6 only probed the rebuild path indirectly. This test drives the <strong>rebuild (<code>else</code>) branch inside a real catalog pod on a fresh cluster</strong>, by feeding a catalog image whose shipped <code>opm</code> cache no longer matches its <code>/configs</code> — the exact OCPBUGS-109376 condition. Verbatim capture saved at <code>OCPBUGS-109376-verify/third-test-elsebranch.txt</code>; clean-path capture at <code>third-test-cleanpath.txt</code>.</p>
+
+    <h3>Environment</h3>
+<pre>mgmt cluster : vismishr-opmcache (OCP 4.21.9, self-managed openshift-install)
+HC           : clusters-ocpbugs109376-fix   release quay.io/openshift-release-dev/ocp-release:5.0.0-x86_64
+CPO override : quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-6d75e40   (PR tip 6d75e40817 = fix + unit test)
+olmCatalogPlacement: management  (API default — the config that triggers the bug)</pre>
+
+    <h3>Step 1 — clean path first (all 3 catalogs, <code>if</code> branch)</h3>
+<pre>certified-operators-catalog   <span class="ok">1/1 Running 0</span>   rebuild-cache: <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+community-operators-catalog   <span class="ok">1/1 Running 0</span>   rebuild-cache: <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+redhat-operators-catalog      <span class="ok">1/1 Running 0</span>   rebuild-cache: <span class="ok">"opm cache is consistent ... keeping shipped cache"</span>
+<span class="dim"># fresh 5.0.0 cluster, our CPO: shipped caches are valid → kept, not rebuilt.</span></pre>
+
+    <h3>Step 2 — force the stale condition</h3>
+<pre><span class="dim"># CPO paused so it cannot revert the edit:</span>
+oc patch hostedcluster ocpbugs109376-fix -n clusters --type=merge -p '{"spec":{"pausedUntil":"true"}}'
+<span class="dim"># drop the imagestream trigger, then point the 3 opm containers at a STALE catalog image:</span>
+oc annotate deployment/redhat-operators-catalog -n clusters-ocpbugs109376-fix image.openshift.io/triggers-
+oc set image deployment/redhat-operators-catalog -n clusters-ocpbugs109376-fix \
+   extract-content=STALE rebuild-cache=STALE registry=STALE
+<span class="dim"># STALE = quay.io/rhn_support_vismishr/hypershift:ocpbugs109376-stale-catalog
+#         (certified-operator-index:v4.19 + an extra package added to /configs, so the
+#          shipped /tmp/cache digest no longer matches the catalog — the OCPBUGS-109376 shape)</span></pre>
+
+    <h3>Step 3 — <code>rebuild-cache</code> log (verbatim) — the <code>else</code> branch fires</h3>
+<pre>level=info    msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=0dfaee1acd4aaaf7 existingDigest=48d1f15fcb605334</span>
+<span class="hi">level=fatal   msg="integrity check failed: cache requires rebuild: cache reports digest as \"48d1f15fcb605334\", but computed digest is \"0dfaee1acd4aaaf7\""</span>
+<span class="ok">opm cache missing or stale; rebuilding from the extracted catalog</span>   <span class="dim"># ← OUR else branch</span>
+level=info    msg="cache directory is empty, using preferred backend" backend=pogreb.v1   <span class="dim"># ← rm -rf cleared the stale cache</span>
+level=info    msg="building cache" cache=/extracted-catalog/cache configs=/extracted-catalog/catalog   <span class="dim"># ← rebuild (integrity=false)</span></pre>
+
+    <h3>Step 4 — result: registry serves the rebuilt cache, no CrashLoop</h3>
+<pre>pod   : redhat-operators-catalog-5ddd59468f-sf6xx   <span class="ok">1/1 Running   restarts=0</span>
+image : quay.io/rhn_support_vismishr/hypershift:ocpbugs109376-stale-catalog
+registry grpc_health_probe -addr=:50051  →  <span class="ok">status: SERVING</span>
+registry call log: grpc.code=OK grpc.service=grpc.health.v1.Health</pre>
+
+    <div class="card">
+      <strong>What this proves:</strong>
+      <ul>
+        <li>The validate step (<code>--cache-enforce-integrity=true</code>) correctly <span class="hi">fatals</span> on a stale shipped cache (<code>cache requires rebuild</code>) — the precise OCPBUGS-109376 failure that, without the fix, crash-loops the <code>registry</code> container.</li>
+        <li>Our shell wrapper catches that non-zero exit and runs the <code>else</code> branch: <code>rm -rf</code> the stale cache, then rebuild with <code>--cache-enforce-integrity=false</code>.</li>
+        <li><code>registry</code> then starts against the rebuilt cache and reports <span class="ok">SERVING</span> — pod <span class="ok">1/1 Running, 0 restarts</span>.</li>
+        <li>Combined with Step 1 (<code>if</code> branch) this exercises <strong>both branches end-to-end in real pods on a fresh cluster</strong>, plus the unit test (<code>6d75e40817</code>) that asserts the validate→rm→rebuild ordering statically.</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from pushed commit <code>18cf10db09</code> (mgmt 5.2.0, release 5.0.0-x86_64), CPO image <code>OCPBUGS-109376-18cf10db</code>. PR openshift/hypershift#9711. 2026-12-08.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>). PR openshift/hypershift#9711. 2026-12-09.
   </div>
 
 </div>
