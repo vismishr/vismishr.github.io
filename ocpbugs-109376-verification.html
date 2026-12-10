@@ -426,8 +426,52 @@ registry call log: grpc.code=OK grpc.service=grpc.health.v1.Health</pre>
     </div>
   </div>
 
+  <h2>13. e2e <code>EnsureNoRapidDeploymentRollouts</code> failure — controlled A/B proves it is <em>not</em> this PR <span class="badge b-pass">NOT OUR REGRESSION</span></h2>
+  <div class="card">
+    <p class="note">An <code>e2e-aws</code> run failed <code>TestKarpenterUpgradeControlPlane/EnsureHostedCluster/EnsureNoRapidDeploymentRollouts</code> — <code>redhat-operators-catalog exceeds the max allowed generation of 10</code>. This section runs a controlled A/B (base <code>80703cc</code> <em>without</em> the PR vs head <code>6d75e408</code> <em>with</em> it) to attribute the failure. Scripts/data: <code>/tmp/pr9711-digest-corr/</code>.</p>
+
+    <h3>Root cause of the generation climb — two writes per ImageStream import (pre-existing)</h3>
+<pre><span class="dim"># managedFields on a catalog Deployment — IDENTICAL on base and head:</span>
+openshift-controller-manager (image-trigger)  → patches catalog images on each digest change   <span class="ok">+1 generation, +1 revision</span>
+hypershift-controlplane-manager (CPO) ~1s later → rewrites spec.strategy.rollingUpdate           <span class="hi">+1 generation, no new ReplicaSet</span>
+<span class="dim"># ⇒ ~2 generation bumps per import ⇒ crosses the max-of-10 after ~5 imports, regardless of this PR.</span></pre>
+
+    <h3>Churn is import-driven, not a reconcile ping-pong</h3>
+<pre><span class="dim"># Every retained ReplicaSet's creationTimestamp == an exact catalogs ImageStreamTag import time,</span>
+<span class="dim"># carrying THAT import's digest; digests are distinct + forward-moving (no fixed-pair alternation):</span>
+community  rev10 9d6926@01:45:01  rev11 3455662@02:00:04  rev12 b1b79d64@02:30:02   <span class="ok">→ 3/3 match imports, no repeat</span>
+certified  rev11 449f76@01:45:01  rev12 470448@04:00:04   rev13 5e3206@06:45:01    <span class="ok">→ 3/3 match imports, no repeat</span>
+<span class="dim"># The catalogs ImageStream uses importPolicy.scheduled:true on a floating operator-index:v4.22 tag —
+#  pre-existing config, NOT in this PR's diff (PR touches only the 3 deployment.yaml assets + fixtures + deployment.go +3).</span></pre>
+
+    <h3>A/B arm 1 — live, same mgmt cluster (~3h window)</h3>
+<pre><span class="dim">manager               catalog      Δgen  Δimports  gen/import   Δrev  rev/import</span>
+BASE (no PR, 80703cc)  community     +4      +2      <span class="ok">2.0</span>         +2     1.0
+BASE (no PR, 80703cc)  certified     +4      +2      <span class="ok">2.0</span>         +2     1.0
+HEAD (PR, 6d75e408)    redhat        +4      +2      <span class="ok">2.0</span>         +2     1.0
+HEAD (PR, 6d75e408)    community     +2      +1      <span class="ok">2.0</span>         +1     1.0
+HEAD (PR, 6d75e408)    certified     +4      +2      <span class="ok">2.0</span>         +2     1.0
+<span class="hi"># IDENTICAL 2.0 gen/import on both arms. Base catalog initContainers = [extract-utilities, extract-content]
+#  (NO rebuild-cache); PR adds rebuild-cache INTO THE SAME atomic trigger patch ⇒ zero extra bumps.</span></pre>
+
+    <h3>A/B arm 2 — CI, same payload (BaseSHA <code>179e88e5</code>)</h3>
+<pre>control PR #10571 (current main, WITHOUT this PR)   ci/prow/e2e-aws  <span class="ok">PASS</span>
+PR #9711          (WITH this PR)                    ci/prow/e2e-aws  <span class="ok">PASS</span>
+<span class="dim"># The original #9711 failure did NOT reproduce on re-run ⇒ timing-dependent, not deterministic.</span></pre>
+
+    <div class="card">
+      <strong>What this proves:</strong>
+      <ul>
+        <li>The <code>generation</code> climb comes from <strong>scheduled ImageStream imports</strong> + a <strong>pre-existing CPO <code>spec.strategy.rollingUpdate</code> write</strong> — both present on base, neither introduced by this PR.</li>
+        <li>Base and PR CPO show an <span class="ok">identical 2.0 generation-bumps-per-import</span>; the added <code>rebuild-cache</code> image rides the same atomic trigger patch and adds <span class="ok">zero</span> extra bumps — this PR is <strong>generation-rate-neutral</strong>.</li>
+        <li>On the same payload, a baseline without the change and this PR <span class="ok">both pass <code>e2e-aws</code></span>.</li>
+        <li>Verdict: <strong>a pre-existing, timing-dependent flake</strong> (import cadence × test duration × the CPO strategy write), <strong>not a regression from this PR</strong>. Reviewed by chaibot, which concurs: do not hold the fix or its backport on this; track the CPO <code>strategy.rollingUpdate</code> write as a separate issue.</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>). PR openshift/hypershift#9711. 2026-12-09.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711. PR openshift/hypershift#9711. Updated 2026-12-10.
   </div>
 
 </div>
