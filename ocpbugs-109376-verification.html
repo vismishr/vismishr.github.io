@@ -526,8 +526,9 @@ pod redhat-operators-catalog-655c645cfc-hbw4v   <span class="ok">1/1 Running 0</
 empty cache → validate FAIL → build into cache.rebuild (<span class="hi">461M</span> full rebuild) → swap → re-validate <span class="ok">PASS</span>, .rebuild gone
 <span class="dim"># ↑ 461M confirms an unfiltered rebuild is a different order of magnitude than the ~29–42MiB filtered peak — why the 420Mi request matters.</span>
 
-HostedCluster Available = <span class="ok">True</span>    (workers scaled 0→2 to drive guest ClusterOperators to Completed)
-3/3 catalog pods <span class="ok">Running</span></pre>
+HostedCluster Available = <span class="ok">True</span>,  ClusterVersion = <span class="ok">Completed</span>    (workers scaled 0→2)
+guest worker nodes : <span class="ok">2/2 Ready</span>      guest ClusterOperators : <span class="ok">22/22 Available</span>
+3/3 catalog pods <span class="ok">Running</span>      <span class="dim"># fully-green cluster — no OIDC/bucket error, nothing stuck</span></pre>
 
     <div class="card">
       <strong>What this proves (for the refactored <code>d42af36422</code>):</strong>
