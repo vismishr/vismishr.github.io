@@ -470,8 +470,79 @@ PR #9711          (WITH this PR)                    ci/prow/e2e-aws  <span class
     </div>
   </div>
 
+  <h2>14. Review-refactor re-verification — fresh cluster, commit <code>d42af36422</code> <span class="badge b-pass">BOTH BRANCHES RE-PROVEN</span></h2>
+  <div class="card">
+    <p class="note">Meha's review (PR #9711) prompted a refactor committed as <code>d42af36422</code>: the <code>rebuild-cache</code> container + its image-trigger entry are now built <strong>once in Go</strong> (not triplicated in the assets); the shell uses <strong>PATH-resolved <code>sh</code>/<code>opm</code></strong> (not <code>/bin/sh</code>); the rebuild is <strong>non-destructive build-and-swap</strong> (build into a sibling dir, <code>mv</code> in only on success — no more <code>rm -rf</code> of the live cache); it declares its <strong>own <code>rebuild-cache-tmp</code></strong> volume; and it carries a <strong><code>420Mi</code>/<code>10m</code> request</strong>. Because the runtime behaviour changed (build-and-swap) this was re-verified end-to-end on a brand-new HostedCluster built from the refactored image. Verbatim capture: <code>OCPBUGS-109376-verify/d42-evidence.txt</code> (+ <code>d42-build.log</code>, <code>d42-catalogs.log</code>, <code>d42-elsebranch.log</code>, <code>d42-green.log</code>).</p>
+
+    <h3>Environment</h3>
+<pre>mgmt cluster : vismishr-opmcache (OCP 4.21.9, self-managed)
+HC           : clusters-ocpbugs109376-d42af36   release quay.io/openshift-release-dev/ocp-release:5.0.0-x86_64
+CPO override : quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-d42af36
+               digest sha256:b4075004c67be1ed52950aab0244ab14429a288449f2f2a7c77c73561d2eff9c  (built from d42af36422)
+olmCatalogPlacement: management  (API default — the config that triggers the bug)</pre>
+
+    <h3>Step 1 — build &amp; push the refactored CPO image</h3>
+<pre><span class="dim"># Dockerfile.dev, --platform linux/amd64, COMMIT_HASH=d42af36422; make build compiled all 6 binaries:</span>
+go build ... -X ...commitHash=d42af36422 -o bin/control-plane-operator ./control-plane-operator
+<span class="ok">BUILD_OK</span>  →  Writing manifest to image destination  →  <span class="ok">PUSH_OK</span>
+image digest: <span class="ok">sha256:b4075004c67be1ed52950aab0244ab14429a288449f2f2a7c77c73561d2eff9c</span></pre>
+
+    <h3>Step 2 — fresh HostedCluster created on the refactored image</h3>
+<pre>hypershift create cluster aws --name ocpbugs109376-d42af36 --olm-catalog-placement management
+   --control-plane-operator-image ...OCPBUGS-109376-d42af36 --node-pool-replicas 0   →  <span class="ok">CREATE_OK</span>
+CPO deployment image on the new HC: <span class="ok">quay.io/rhn_support_vismishr/hypershift:OCPBUGS-109376-d42af36</span></pre>
+
+    <h3>Step 3 — OIDC / <code>ValidAWSIdentityProvider</code> (guards against the reused-bucket 403)</h3>
+<pre>issuerURL: https://vismishr-hypershift-oidc-1796735311.s3.us-east-1.amazonaws.com/ocpbugs109376-d42af36-m86x9
+condition ValidAWSIdentityProvider = <span class="ok">True (AsExpected)</span>
+  /.well-known/openid-configuration            → <span class="ok">HTTP 200</span>
+  jwks_uri (.../openid/v1/jwks)                 → <span class="ok">HTTP 200</span>
+<span class="dim"># The reused OIDC bucket already carries a public-read policy from the earlier fix, so no 403 this time.</span></pre>
+
+    <h3>Step 4 — keep (<code>if</code>) branch: all 3 catalogs, <em>Go-built</em> <code>rebuild-cache</code></h3>
+<pre>certified-operators-catalog-78bbbbb6d5-xp6pn   <span class="ok">1/1 Running 0</span>   init: extract-utilities✓ extract-content✓ rebuild-cache✓(exit 0)
+community-operators-catalog-66c6ff4859-dqnln   <span class="ok">1/1 Running 0</span>   init: extract-utilities✓ extract-content✓ rebuild-cache✓(exit 0)
+redhat-operators-catalog-8476c745-2c8cg        <span class="ok">1/1 Running 0</span>   init: extract-utilities✓ extract-content✓ rebuild-cache✓(exit 0)
+
+<span class="dim"># rebuild-cache log, all three (verbatim):</span>
+level=info msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="ok">opm cache is consistent with the extracted catalog; keeping shipped cache</span>
+<span class="dim"># community = the oci:// relatedImages catalog that regressed under unconditional rebuild → correctly KEPT here.</span></pre>
+
+    <h3>Step 5 — rebuild (<code>else</code>) branch: stale image → <em>non-destructive build-and-swap</em> (the new code)</h3>
+<pre><span class="dim"># HC paused, trigger annotation dropped, redhat catalog pointed at the stale image; verbatim rebuild-cache log:</span>
+level=info    msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=0dfaee1acd4aaaf7 existingDigest=48d1f15fcb605334</span>
+<span class="hi">level=fatal   msg="integrity check failed: cache requires rebuild: cache reports digest as \"48d1f15fcb605334\", but computed digest is \"0dfaee1acd4aaaf7\""</span>
+<span class="ok">opm cache missing or stale; rebuilding from the extracted catalog</span>                 <span class="dim"># ← else branch</span>
+level=info    msg="cache directory is empty, using preferred backend" backend=pogreb.v1 <span class="hi">cache=/extracted-catalog/cache.rebuild</span>  <span class="dim"># ← builds into SIBLING dir…</span>
+level=info    msg="building cache" <span class="hi">cache=/extracted-catalog/cache.rebuild</span>              <span class="dim"># …then mv's it into place (non-destructive)</span>
+<span class="dim"># result:</span>
+pod redhat-operators-catalog-655c645cfc-hbw4v   <span class="ok">1/1 Running 0</span>   registry: GetBundleForChannel grpc.code=OK, health <span class="ok">SERVING</span></pre>
+    <p class="note">The <code>cache=/extracted-catalog/cache.rebuild</code> path is the signature of the <strong>new</strong> build-and-swap code — the pre-refactor version rebuilt in place after <code>rm -rf</code>. On unpause, CPO immediately reverted the redhat catalog to the real image (new ReplicaSet), confirming the desired-state reconcile is intact.</p>
+
+    <h3>Step 6 — corroboration &amp; cluster health</h3>
+<pre><span class="dim"># Independent in-pod proof of build-and-swap on the REAL unfiltered redhat index (before the fresh-cluster run):</span>
+empty cache → validate FAIL → build into cache.rebuild (<span class="hi">461M</span> full rebuild) → swap → re-validate <span class="ok">PASS</span>, .rebuild gone
+<span class="dim"># ↑ 461M confirms an unfiltered rebuild is a different order of magnitude than the ~29–42MiB filtered peak — why the 420Mi request matters.</span>
+
+HostedCluster Available = <span class="ok">True</span>    (workers scaled 0→2 to drive guest ClusterOperators to Completed)
+3/3 catalog pods <span class="ok">Running</span></pre>
+
+    <div class="card">
+      <strong>What this proves (for the refactored <code>d42af36422</code>):</strong>
+      <ul>
+        <li>The <strong>Go-built</strong> <code>rebuild-cache</code> renders and runs correctly in a real init container on a fresh cluster — keep path on all 3 catalogs, exit 0.</li>
+        <li>The <strong>new non-destructive build-and-swap</strong> rebuild fires on a stale cache (<code>cache.rebuild</code> sibling → <code>mv</code>), and <code>registry</code> then reports <span class="ok">SERVING</span>, <span class="ok">0 restarts</span>.</li>
+        <li><strong>PATH resolution</strong> works on the Red Hat UBI index (<code>sh=/usr/bin/sh</code>, <code>opm=/usr/bin/opm</code>); the distroless case rests on the opm FBC base-image contract.</li>
+        <li>No OIDC/bucket regression — <code>ValidAWSIdentityProvider=True</code>, discovery + JWKS both 200.</li>
+        <li>Both branches are now proven end-to-end on <em>two</em> code revisions (<code>6d75e40817</code> in §12, refactored <code>d42af36422</code> here), plus unit tests and the in-pod <code>opm</code> flag checks.</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711. PR openshift/hypershift#9711. Updated 2026-12-10.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711; §14 review-refactor re-verification on fresh HC <code>ocpbugs109376-d42af36</code> (CPO image <code>OCPBUGS-109376-d42af36</code> = commit <code>d42af36422</code>). PR openshift/hypershift#9711. Updated 2026-12-12.
   </div>
 
 </div>
