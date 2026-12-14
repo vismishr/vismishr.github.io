@@ -542,8 +542,67 @@ guest worker nodes : <span class="ok">2/2 Ready</span>      guest ClusterOperato
     </div>
   </div>
 
+  <h2>15. Backport to <code>release-5.1</code> — live verification on a real 5.1 cluster <span class="badge b-pass">BOTH BRANCHES PROVEN ON 5.1</span></h2>
+  <div class="card">
+    <p class="note">After PR <strong>openshift/hypershift#9711</strong> merged to <code>main</code> (5.2), the fix was cherry-picked to <code>release-5.1</code> as backport PR <strong><a href="https://github.com/openshift/hypershift/pull/10596" style="color:var(--green)">#10596</a></strong>, tracked by bug <strong><a href="https://issues.redhat.com/browse/OCPBUGS-156896" style="color:var(--green)">OCPBUGS-156896</a></strong> (clone of OCPBUGS-109376). The cherry-pick is <strong>byte-identical</strong> to #9711, and the <code>release-5.1</code> e2e-aws CI already proved the keep-path on the real 5.1 payload. This section adds a <strong>dedicated live run on a genuine 5.1 management cluster</strong>, building the CPO image from the <em>backport branch tip</em> and exercising <strong>both</strong> cache paths — definitive proof that a cluster was created and the fix works on 5.1. Verbatim capture: <code>OCPBUGS-109376-verify/5.1-live/</code> (<code>keep-{redhat,community,certified}.log</code>, <code>elsebranch-redhat.log</code>, <code>build.log</code>, <code>summary.txt</code>).</p>
+
+    <h3>Environment — a real 5.1 cluster, CPO built from the backport PR</h3>
+<pre>mgmt cluster : cluster-bot <span class="hi">5.1.0-0.nightly-2026-12-13-163221</span>  (AWS us-west-2, 6 nodes Ready)
+backport PR  : openshift/hypershift#10596  →  release-5.1   (bug OCPBUGS-156896)
+CPO image    : quay.io/rhn_support_vismishr/hypershift:<span class="hi">OCPBUGS-109376-5.1-b75d25bf</span>  (sha256:08507f17, amd64)
+             <span class="dim"># built from #10596 HEAD b75d25bf — the real 5.1-branch CPO, not the 5.2 one</span>
+HC           : clusters-ocpbugs109376-51   (infraID ocpbugs109376-51-t6s2d, olmCatalogPlacement=management)</pre>
+
+    <h3>Step 1 — definitive proof the cluster + control plane were created</h3>
+<pre><span class="dim"># management cluster is genuinely 5.1:</span>
+$ oc get clusterversion version -o jsonpath='{.status.desired.version}'
+<span class="ok">5.1.0-0.nightly-2026-12-13-163221</span>
+
+<span class="dim"># HyperShift operator + per-HCP control-plane-operator both running OUR 5.1 image:</span>
+deploy/operator -n hypershift                          <span class="ok">2/2</span>   image=…:OCPBUGS-109376-5.1-b75d25bf
+deploy/control-plane-operator -n clusters-ocpbugs109376-51  <span class="ok">1/1</span>   image=…:OCPBUGS-109376-5.1-b75d25bf
+
+<span class="dim"># HostedCluster AWS identity validated — fresh OIDC bucket + public-read POLICY, no 403:</span>
+HostedCluster/ocpbugs109376-51  ValidAWSIdentityProvider = <span class="ok">True  (AsExpected: All is well)</span>
+
+<span class="dim"># the three management-placed catalog pods the CPO rendered:</span>
+redhat-operators-catalog-649c787c9c-fcw5f      <span class="ok">1/1 Running 0</span>
+community-operators-catalog-5bf4ff6677-q8llt   <span class="ok">1/1 Running 0</span>
+certified-operators-catalog-5fd4466974-29thz   <span class="ok">1/1 Running 0</span></pre>
+
+    <h3>Step 2 — keep (<code>if</code>) branch: all 3 catalogs, consistent cache kept</h3>
+<pre><span class="dim"># rebuild-cache init-container log — identical on redhat, community (oci://) and certified:</span>
+level=info msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="ok">opm cache is consistent with the extracted catalog; keeping shipped cache</span>
+<span class="dim"># init container: reason=Completed  exitCode=0  restarts=0   (×3 catalogs)</span></pre>
+
+    <h3>Step 3 — rebuild (<code>else</code>) branch: stale image → non-destructive build-and-swap on 5.1</h3>
+<pre><span class="dim"># HC+HCP paused, image-trigger annotation dropped, redhat catalog pointed at the stale image.</span>
+<span class="dim"># new pod redhat-operators-catalog-ff8f45d4-zlqrz — verbatim rebuild-cache log:</span>
+level=info    msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=0dfaee1acd4aaaf7 existingDigest=48d1f15fcb605334</span>
+<span class="hi">level=fatal   msg="integrity check failed: cache requires rebuild: cache reports digest as \"48d1f15fcb605334\", but computed digest is \"0dfaee1acd4aaaf7\""</span>
+<span class="ok">opm cache missing or stale; rebuilding from the extracted catalog</span>                 <span class="dim"># ← else branch</span>
+level=info    msg="cache directory is empty, using preferred backend" backend=pogreb.v1 <span class="hi">cache=/extracted-catalog/cache.rebuild</span>  <span class="dim"># ← builds into SIBLING dir…</span>
+level=info    msg="building cache" <span class="hi">cache=/extracted-catalog/cache.rebuild</span>              <span class="dim"># …then mv's it into place (non-destructive)</span>
+<span class="dim"># registry container:</span>
+level=info    msg="serving registry" cache=/extracted-catalog/cache configs=/extracted-catalog/catalog <span class="ok">port=50051</span>   grpc health <span class="ok">OK</span>
+<span class="dim"># pod redhat-operators-catalog-ff8f45d4-zlqrz  1/1 Running 0   init rebuild-cache: Completed exit 0</span>
+<span class="dim"># on unpause → CPO reverted the redhat catalog to the real imagestream image (desired-state restore).</span></pre>
+
+    <div class="card">
+      <strong>What this proves for the <code>release-5.1</code> backport (#10596 / OCPBUGS-156896):</strong>
+      <ul>
+        <li>A HostedCluster was <strong>genuinely created on a real 5.1 management cluster</strong>, with HO and CPO running the image built from the <strong>backport branch tip</strong> <code>b75d25bf</code>.</li>
+        <li><strong>Keep path</strong> works on all 3 catalogs (incl. the <code>community</code> <code>oci://</code> case) — <code>opm cache is consistent…keeping shipped cache</code>, exit 0.</li>
+        <li><strong>Rebuild path</strong> (the signal CI's keep-only run did not cover) fires on a stale cache and uses the <strong>non-destructive build-and-swap</strong> (<code>cache.rebuild</code> sibling → <code>mv</code>); <code>registry</code> then reports <span class="ok">SERVING</span>, <span class="ok">0 restarts</span> — the rebuild chai's Critical risk-tier flagged, run cleanly on 5.1.</li>
+        <li>No OIDC/bucket regression — a fresh bucket with a public-read <strong>bucket policy</strong> (not ACL) gave <code>ValidAWSIdentityProvider=True</code> with <strong>no 403</strong>.</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711; §14 review-refactor re-verification on fresh HC <code>ocpbugs109376-d42af36</code> (CPO image <code>OCPBUGS-109376-d42af36</code> = commit <code>d42af36422</code>). PR openshift/hypershift#9711. Updated 2026-12-12.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711; §14 review-refactor re-verification on fresh HC <code>ocpbugs109376-d42af36</code> (CPO image <code>OCPBUGS-109376-d42af36</code> = commit <code>d42af36422</code>); §15 <strong>release-5.1 backport</strong> (PR #10596, bug OCPBUGS-156896) live-verified on a real 5.1 cluster <code>5.1.0-0.nightly-2026-12-13-163221</code>, HC <code>ocpbugs109376-51</code>, CPO image <code>OCPBUGS-109376-5.1-b75d25bf</code> = #10596 HEAD <code>b75d25bf</code>. PR openshift/hypershift#9711 (merged) + backport #10596. Updated 2026-12-14.
   </div>
 
 </div>
