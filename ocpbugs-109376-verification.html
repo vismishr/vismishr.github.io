@@ -658,8 +658,127 @@ etcd      <span class="ok">3/3</span> Running, stable</pre>
     </div>
   </div>
 
+  <h2>17. Backport to <code>release-4.22</code> — live verification on a real 4.22 payload <span class="badge b-pass">BOTH BRANCHES PROVEN ON 4.22</span></h2>
+  <div class="card">
+    <p class="note">The final leg of the chain — cherry-pick to <code>release-4.22</code> as PR <strong><a href="https://github.com/openshift/hypershift/pull/10610" style="color:var(--green)">#10610</a></strong>, bug <strong><a href="https://issues.redhat.com/browse/OCPBUGS-156898" style="color:var(--green)">OCPBUGS-156898</a></strong>. The auto cherry-pick failed (the <code>ModernTLS</code> catalog fixtures don't exist on 4.22 and <code>support/podspec</code> lacks <code>UpdateContainer</code> there), so this was a <strong>manual cherry-pick</strong>: <code>deployment.go</code> net diff identical to the merged parent except <code>podspec.*</code>→<code>util.*</code>, <code>deployment_test.go</code> byte-identical, 18 fixtures regenerated. Verified end-to-end on a <strong>real 4.22.1 release payload</strong>. Verbatim capture: <code>OCPBUGS-109376-verify/4.22-live/</code> (<code>evidence.txt</code>, <code>keep-{redhat,community,certified}.log</code>, <code>elsebranch-redhat.log</code>, <code>green.txt</code>).</p>
+
+    <h3>Environment — real 4.22 release payload, CPO built from the backport PR</h3>
+<pre>mgmt host   : self-managed <span class="hi">OCP 4.21.9</span> (vismishr-opmcachebug)  <span class="dim"># host only; the fix is in the CPO + 4.22 payload</span>
+HC release  : <span class="hi">quay.io/openshift-release-dev/ocp-release:4.22.1-x86_64</span>   <span class="dim"># genuine 4.22 payload → 4.22 catalog index images</span>
+backport PR : openshift/hypershift#10610  →  release-4.22   (bug OCPBUGS-156898)
+CPO image   : quay.io/rhn_support_vismishr/hypershift:<span class="hi">OCPBUGS-109376-4.22-19e1c16a</span>   <span class="dim"># = #10610 HEAD 19e1c16a</span>
+HC          : clusters-ocpbugs109376-422   (olmCatalogPlacement=management)</pre>
+
+    <h3>Step 1 — cluster + control plane created, identity validated</h3>
+<pre>HostedCluster/ocpbugs109376-422  Available = <span class="ok">True</span>   CP version = <span class="ok">4.22.1</span>   CP PROGRESS = <span class="ok">Completed</span>
+ValidAWSIdentityProvider = <span class="ok">True (AsExpected)</span>   <span class="dim"># fresh OIDC bucket + public-read policy, no 403</span>
+control-plane-operator deploy image = …:OCPBUGS-109376-4.22-19e1c16a   <span class="ok">(our fix)</span>
+redhat / community / certified -operators-catalog   <span class="ok">1/1 Running 0</span>
+NodePool desired=2 current=2 · 2 worker Machines <span class="ok">Running</span> on <span class="ok">4.22.1</span></pre>
+
+    <h3>Step 2 — keep (<code>if</code>) branch: all 3 catalogs, consistent cache kept</h3>
+<pre><span class="dim"># rebuild-cache init-container log — identical on redhat, community (oci://) and certified:</span>
+level=info msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="ok">opm cache is consistent with the extracted catalog; keeping shipped cache</span>
+<span class="dim"># init container: reason=Completed  exitCode=0  restarts=0   (×3 catalogs)</span>
+<span class="dim"># this also proves `sh -c` runs cleanly in all three real 4.22 catalog images — the shell is present in the supported images.</span></pre>
+
+    <h3>Step 3 — rebuild (<code>else</code>) branch: stale image → non-destructive build-and-swap on 4.22</h3>
+<pre><span class="dim"># HC+HCP paused, image-trigger dropped, redhat catalog pointed at a stale-cache image. New pod redhat-operators-catalog-578b9f5d76-jcqcn:</span>
+level=info    msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=ebfe6ad8cfebb15f existingDigest=b90b14167d5951ee</span>
+<span class="hi">level=fatal   msg="integrity check failed: cache requires rebuild: cache reports digest as \"b90b14167d5951ee\", but computed digest is \"ebfe6ad8cfebb15f\""</span>
+<span class="ok">opm cache missing or stale; rebuilding from the extracted catalog</span>                 <span class="dim"># ← else branch</span>
+level=info    msg="cache directory is empty, using preferred backend" backend=pogreb.v1 <span class="hi">cache=/extracted-catalog/cache.rebuild</span>  <span class="dim"># ← builds into SIBLING dir…</span>
+level=info    msg="building cache" <span class="hi">cache=/extracted-catalog/cache.rebuild</span>              <span class="dim"># …then mv's it into place (non-destructive)</span>
+<span class="dim"># pod phase=Running   init rebuild-cache: Completed exit 0, 0 restarts   registry container ready=</span><span class="ok">true</span>  <span class="dim"># serving, NOT crash-looping</span>
+<span class="dim"># on unpause → CPO reverted the redhat catalog to the real imagestream image (desired-state restore); HC stayed Available=True.</span></pre>
+
+    <div class="card">
+      <strong>What this proves for the <code>release-4.22</code> backport (#10610 / OCPBUGS-156898):</strong>
+      <ul>
+        <li>A HostedCluster was <strong>genuinely created on a real 4.22.1 payload</strong>, CPO running the image built from the backport-branch tip <code>19e1c16a</code>.</li>
+        <li><strong>Keep path</strong> works on all 3 catalogs (incl. community <code>oci://</code>) — <code>keeping shipped cache</code>, exit 0.</li>
+        <li><strong>Rebuild path</strong> fires on a stale cache and uses the <strong>non-destructive build-and-swap</strong> (<code>cache.rebuild</code> sibling → <code>mv</code>); registry serves (<span class="ok">ready=true</span>), no crash-loop — the exact OCPBUGS-109376 failure mode resolved on 4.22.</li>
+        <li>Empirically answers the shell-dependency review concern: <code>sh -c</code> ran cleanly in every real 4.22 catalog image, and <strong>every</strong> catalog pod passed the new init step before its registry started (the fleet-wide upgrade case).</li>
+        <li>No OIDC/bucket regression (<code>ValidAWSIdentityProvider=True</code>); full host cluster — control plane Completed on 4.22.1 + 2-node pool Running — came up <strong>green</strong>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>18. Upgrade test — the real customer path: <em>broken → apply patch → healed</em> on 4.22 <span class="badge b-pass">CUSTOMER SCENARIO PROVEN LIVE</span></h2>
+  <div class="card">
+    <p class="note">A z-stream ships to <strong>every</strong> 4.22 customer, so the decisive question is not only &ldquo;does the fix heal the bug&rdquo; but &ldquo;is it safe to roll onto a running fleet.&rdquo; On the same real 4.22 cluster we drove the exact customer transition end-to-end: a cluster <strong>genuinely crash-looping on OCPBUGS-109376</strong>, then the CPO upgraded to the patch image and the catalogs <strong>healed with no manual intervention</strong>; and separately we proved the upgrade is <strong>non-disruptive to healthy clusters</strong>. Both directions were confirmed down to the <strong>guest cluster&rsquo;s OLM</strong> (packagemanifests served, catalogsources <code>READY</code>). Verbatim capture: <code>OCPBUGS-109376-verify/4.22-live/</code> (<code>partB-full-evidence.log</code>, <code>partB-heal-and-restore.log</code>, <code>upgrade-A-result.log</code>).</p>
+
+    <h3>Setup — same HC, flipping only the CPO image between pre-fix and fix</h3>
+<pre>pre-fix CPO : quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:<span class="hi">6ed76865…</span>  <span class="dim"># stock 4.22.1, NO fix</span>
+fix CPO     : quay.io/rhn_support_vismishr/hypershift:<span class="hi">OCPBUGS-109376-4.22-19e1c16a</span>  <span class="dim"># = #10610 HEAD 19e1c16a</span>
+stale cache : quay.io/rhn_support_vismishr/hypershift@sha256:<span class="hi">57fc749d…</span>  <span class="dim"># filtered catalog shipping a stale opm cache</span>
+HC          : clusters-ocpbugs109376-422   (olmCatalogPlacement=management)</pre>
+
+    <h3>Part B.1 — reproduce the outage: pre-fix CPO + stale cache = fleet-wide crash-loop</h3>
+<pre><span class="dim"># pre-fix CPO renders the catalogs with NO rebuild-cache init container (the broken baseline):</span>
+redhat / community / certified / marketplace -operators-catalog   init[<span class="hi">extract-utilities extract-content</span>]   <span class="dim"># ← no rebuild-cache</span>
+
+<span class="dim"># every catalog pod crash-loops; restart counts climb over 60s (sustained, not a blip):</span>
+certified-operators-catalog-…    0/1  <span class="bad">CrashLoopBackOff</span>  5  registry[lastTerm=Error:1 ready=false restarts=5]
+community-operators-catalog-…    0/1  <span class="bad">CrashLoopBackOff</span>  5  registry[lastTerm=Error:1 ready=false restarts=5]
+redhat-operators-catalog-…       0/1  <span class="bad">CrashLoopBackOff</span>  5  registry[lastTerm=Error:1 ready=false restarts=5]
+
+<span class="dim"># registry container log — the exact OCPBUGS-109376 failure:</span>
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=ebfe6ad8cfebb15f existingDigest=b90b14167d5951ee</span>
+<span class="bad">level=fatal   msg="integrity check failed: cache requires rebuild: cache reports digest as \"b90b14167d5951ee\", but computed digest is \"ebfe6ad8cfebb15f\""</span></pre>
+
+    <h3>Part B.2 — apply the patch (upgrade CPO → fix): the catalogs heal themselves</h3>
+<pre><span class="dim"># single action: annotate the HC control-plane-operator-image = fix. The fix CPO injects rebuild-cache:</span>
+redhat / community / certified -operators-catalog   init[extract-utilities extract-content <span class="ok">rebuild-cache</span>]
+
+<span class="dim"># rebuild-cache init log (×3 catalogs) — detects stale, rebuilds non-destructively, exits clean:</span>
+<span class="hi">level=warning msg="cache requires rebuild" computedDigest=ebfe6ad8cfebb15f existingDigest=b90b14167d5951ee</span>
+<span class="ok">opm cache missing or stale; rebuilding from the extracted catalog</span>
+level=info msg="cache directory is empty, using preferred backend" <span class="hi">cache=/extracted-catalog/cache.rebuild</span>   <span class="dim"># sibling dir → mv</span>
+level=info msg="building cache" <span class="hi">cache=/extracted-catalog/cache.rebuild</span>
+
+<span class="dim"># result — all catalogs recover with zero manual intervention:</span>
+redhat-operators-catalog-…       <span class="ok">1/1 Running</span>   rebuild-cache=<span class="ok">Completed:0</span>   registry ready=<span class="ok">true</span> restarts=<span class="ok">0</span>
+community-operators-catalog-…    <span class="ok">1/1 Running</span>   rebuild-cache=<span class="ok">Completed:0</span>   registry ready=<span class="ok">true</span> restarts=<span class="ok">0</span>
+certified-operators-catalog-…    <span class="ok">1/1 Running</span>   rebuild-cache=<span class="ok">Completed:0</span>   registry ready=<span class="ok">true</span> restarts=<span class="ok">0</span>
+
+<span class="dim"># guest cluster OLM is functional end-to-end (not just pod-Ready) — serving from the REBUILT caches:</span>
+guest packagemanifests served = <span class="ok">615</span>
+guest catalogsources: redhat-operators=<span class="ok">READY</span>  community-operators=<span class="ok">READY</span>  certified-operators=<span class="ok">READY</span></pre>
+
+    <h3>Part A — the common case: upgrading a <em>healthy</em> cluster is non-disruptive</h3>
+<pre><span class="dim"># start healthy on pre-fix (no rebuild-cache, all 1/1 Running), then upgrade CPO → fix:</span>
+before: init[extract-utilities extract-content]           all <span class="ok">1/1 Running</span>  <span class="dim"># pre-fix, healthy</span>
+after : init[extract-utilities extract-content <span class="ok">rebuild-cache</span>]  all <span class="ok">1/1 Running</span>  restarts=<span class="ok">0</span>
+
+<span class="dim"># rebuild-cache took the KEEP path — the good cache is validated and kept, nothing rebuilt:</span>
+level=info msg="found existing cache contents" backend=pogreb.v1 cache=/extracted-catalog/cache configs=/extracted-catalog/catalog
+<span class="ok">opm cache is consistent with the extracted catalog; keeping shipped cache</span>   <span class="dim"># exit 0, ×3</span>
+
+<span class="dim"># after restore to default catalog images — guest OLM healthy:</span>
+guest packagemanifests served = <span class="ok">666</span>   catalogsources: all <span class="ok">READY</span></pre>
+
+    <div class="card">
+      <strong>Fleet-safety audit — can the patch break a <em>healthy</em> catalog for any customer? (source + live proof)</strong>
+      <table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:13px">
+        <tr style="text-align:left;border-bottom:1px solid #444"><th>Failure vector</th><th>Protection in the fix</th><th>Proof</th></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>Rebuild wipes the shipped cache; kubelet can&rsquo;t recover it</td><td><strong>Non-destructive</strong>: builds into <code>cache.rebuild</code>, only <code>rm</code>+<code>mv</code> <em>after</em> opm succeeds (handles in-place init restart w/o re-extract)</td><td><span class="ok">✔</span> keep path never mutates</td></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>Needless rebuild of a valid catalog</td><td><strong>Conditional</strong>: KEEP on valid, rebuild only on integrity failure (avoids breaking loader-tolerant catalogs)</td><td><span class="ok">✔</span> 3 real catalogs → KEEP, exit 0</td></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>OOM during rebuild</td><td>Request only (420Mi, mirrors registry); <strong>no memory limit</strong> to OOM against; transient fail is non-destructive</td><td><span class="ok">✔</span> rebuild completed</td></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>Write-permission / root-FS failure</td><td><code>readOnlyRootFilesystem</code> + dedicated writable <code>/tmp</code> emptyDir; cache on shared writable volume</td><td><span class="ok">✔</span> wrote <code>cache.rebuild</code></td></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>rebuild-cache runs a wrong/stale opm image</td><td>Image kept in sync with <code>registry</code> via imagestream trigger, addressed <strong>by name</strong> not index</td><td><span class="ok">✔</span> heal used correct image</td></tr>
+        <tr style="border-bottom:1px solid #2a2a2a"><td>Guest OLM silently degraded</td><td>—</td><td><span class="ok">✔</span> 615/666 packagemanifests, all catalogsources READY</td></tr>
+        <tr><td><code>sh -c</code> needs a shell in the catalog image <span class="dim">(CodeRabbit &ldquo;Major&rdquo;)</span></td><td>Bounded: only the 4 <strong>default</strong> RH FBC catalogs get the init; a shell-less <em>custom override</em> image is opt-in &amp; customer-owned; code is <strong>byte-identical to merged 5.x</strong> (not a backport regression)</td><td><span class="ok">✔</span> <code>sh -c</code> ran on all real 4.22 catalog images (incl. stale)</td></tr>
+      </table>
+      <p class="note" style="margin-top:10px"><strong>Inherent, acceptable cost:</strong> each catalog pod re-rolls <strong>once</strong> on the z-stream upgrade (the init container is added → new pod generation). Proven non-disruptive — Part A re-rolled with <code>restarts=0</code> and the guest OLM stayed <code>READY</code> throughout.</p>
+      <p class="note"><strong>Verdict:</strong> for the ~100% of customers on default catalogs the patch is safe <em>by design and by live proof</em>, and it actively rescues clusters that are currently crash-looping. Broken→patch→healed <em>and</em> healthy→patch→still-healthy are both proven end-to-end on a live 4.22 cluster, down to guest packagemanifests.</p>
+    </div>
+  </div>
+
   <div class="foot">
-    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711; §14 review-refactor re-verification on fresh HC <code>ocpbugs109376-d42af36</code> (CPO image <code>OCPBUGS-109376-d42af36</code> = commit <code>d42af36422</code>); §15 <strong>release-5.1 backport</strong> (PR #10596, bug OCPBUGS-156896) live-verified on a real 5.1 cluster <code>5.1.0-0.nightly-2026-12-13-163221</code>, HC <code>ocpbugs109376-51</code>, CPO image <code>OCPBUGS-109376-5.1-b75d25bf</code> = #10596 HEAD <code>b75d25bf</code>; §16 <strong>release-5.0 backport</strong> (PR #10608, bug OCPBUGS-156897) live-verified on a real 5.0 cluster <code>5.0.5</code>, HC <code>ocpbugs109376-50</code>, CPO image <code>OCPBUGS-109376-5.0-e58c5253</code> = #10608 HEAD <code>e58c5253</code>, full cluster green. PR openshift/hypershift#9711 (merged) + backports #10596, #10608. Updated 2026-12-14.
+    Generated from live <code>oc</code> output. First test + regression + fix on HCP <code>clusters-ocpbugs109376-verify</code>; second (end-to-end) test on fresh HCP <code>clusters-ocpbugs109376-fix</code> built from commit <code>18cf10db09</code>; third test (both branches in-pod) on fresh self-managed mgmt cluster <code>vismishr-opmcache</code> (OCP 4.21.9), HC release 5.0.0-x86_64, CPO image <code>OCPBUGS-109376-6d75e40</code> (PR tip <code>6d75e40817</code>); §13 e2e-flake A/B on live base HC <code>ocpbugs109376-base</code> (base CPO <code>80703cc</code>) vs head HC <code>ocpbugs109376-fix</code>, plus CI control PR #10571 vs #9711; §14 review-refactor re-verification on fresh HC <code>ocpbugs109376-d42af36</code> (CPO image <code>OCPBUGS-109376-d42af36</code> = commit <code>d42af36422</code>); §15 <strong>release-5.1 backport</strong> (PR #10596, bug OCPBUGS-156896) live-verified on a real 5.1 cluster <code>5.1.0-0.nightly-2026-12-13-163221</code>, HC <code>ocpbugs109376-51</code>, CPO image <code>OCPBUGS-109376-5.1-b75d25bf</code> = #10596 HEAD <code>b75d25bf</code>; §16 <strong>release-5.0 backport</strong> (PR #10608, bug OCPBUGS-156897) live-verified on a real 5.0 cluster <code>5.0.5</code>, HC <code>ocpbugs109376-50</code>, CPO image <code>OCPBUGS-109376-5.0-e58c5253</code> = #10608 HEAD <code>e58c5253</code>, full cluster green; §17–§18 <strong>release-4.22 backport</strong> (PR #10610, bug OCPBUGS-156898) live-verified on a real <code>4.22.1</code> payload, HC <code>ocpbugs109376-422</code>, CPO image <code>OCPBUGS-109376-4.22-19e1c16a</code> = #10610 HEAD <code>19e1c16a</code> — both cache branches (§17), plus the live <strong>upgrade test</strong> (§18: pre-fix crash-loop → patch → heal, and healthy→patch→non-disruptive) confirmed down to guest OLM packagemanifests, with a source-level fleet-safety audit. PR openshift/hypershift#9711 (merged) + backports #10596, #10608, #10610. Updated 2026-12-15.
   </div>
 
 </div>
